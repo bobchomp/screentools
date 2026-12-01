@@ -62,6 +62,10 @@ class Overlays {
       height,
       show: false,
       frame: false,
+      // Windows 11 rounds the corners of frameless windows, which leaves slivers of the
+      // screen showing in each corner. Square corners and no resize border = full coverage.
+      roundedCorners: false,
+      thickFrame: false,
       backgroundColor: '#000000',
       resizable: false,
       movable: false,
