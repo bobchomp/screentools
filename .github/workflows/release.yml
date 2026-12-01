@@ -1,0 +1,114 @@
+name: Release
+
+# Run by hand from the Actions tab ("Run workflow"). Nothing triggers it automatically.
+# Version is today's date (UTC) as YYYY.MMDD.N, where N counts releases made that day.
+# The GitHub Release is only created after the Windows installer has built successfully;
+# installed copies of Screen Tools then pick it up through the auto-updater.
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes (optional - leave blank to list the changes since the last release)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Work out version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Today's version (YYYY.MMDD.N)
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          year=$(date -u +%Y)
+          monthday=$((10#$(date -u +%m%d)))   # e.g. 0105 -> 105: version numbers can't start with 0
+          prefix="v${year}.${monthday}."
+          last=$(gh api "repos/${REPO}/git/matching-refs/tags/${prefix}" --jq '.[].ref' \
+            | sed "s#^refs/tags/${prefix}##" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          n=$(( ${last:-0} + 1 ))
+          version="${year}.${monthday}.${n}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "### Releasing Screen Tools ${version}" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build Windows installer
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Set version
+        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Build installer
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Check update files were produced
+        shell: pwsh
+        run: |
+          $v = "${{ needs.version.outputs.version }}"
+          foreach ($f in @("dist/latest.yml", "dist/Screen-Tools-Setup-$v.exe", "dist/Screen-Tools-Setup-$v.exe.blockmap")) {
+            if (-not (Test-Path $f)) { throw "Missing $f" }
+          }
+          Get-Content dist/latest.yml
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: installer
+          if-no-files-found: error
+          path: |
+            dist/latest.yml
+            dist/*.exe
+            dist/*.exe.blockmap
+
+  release:
+    name: Publish release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: installer
+          path: dist
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          ls -la dist
+          if [ -n "$NOTES" ]; then
+            printf '%s\n' "$NOTES" > notes.md
+            notes_args=(--notes-file notes.md)
+          else
+            notes_args=(--generate-notes)
+          fi
+          gh release create "v${VERSION}" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Screen Tools ${VERSION}" \
+            --latest \
+            "${notes_args[@]}"
+          echo "Published https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,71 @@
+{
+  "name": "screen-tools",
+  "productName": "Screen Tools",
+  "version": "0.0.0-dev",
+  "description": "Blank, freeze or show an image on any of your screens.",
+  "main": "src/main/main.js",
+  "private": true,
+  "author": "Screen Tools",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "@fontsource/poppins": "5.3.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bobchomp/screentools.git"
+  },
+  "build": {
+    "appId": "com.screentools.app",
+    "productName": "Screen Tools",
+    "copyright": "Copyright © Screen Tools",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Screen-Tools-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Screen Tools",
+      "uninstallDisplayName": "Screen Tools",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "bobchomp",
+        "repo": "screentools",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
