@@ -282,6 +282,16 @@ function renderMeta() {
   chip.replaceChildren(el('span', { class: `dot ${t ? t.mode : ''}` }), t ? MODE[t.mode].chip : 'Live');
 }
 
+const STOP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
+
+// Primary action button, or a "cancel" button (with an ×) while that action is on screen.
+function setButton(btn, label, stop) {
+  btn.classList.toggle('btn-primary', !stop);
+  btn.classList.toggle('btn-stop', stop);
+  btn.innerHTML = stop ? STOP_SVG : '';
+  btn.append(label);
+}
+
 function setActive(card, active) {
   card.classList.toggle('is-active', active);
   card.querySelector('.badge').hidden = !active;
@@ -296,25 +306,25 @@ function renderActions() {
   // Blank
   setActive($('card-blank'), mode === 'blank');
   const blankBtn = $('btn-blank');
-  blankBtn.textContent = mode === 'blank' ? 'Screen is blank' : 'Blank screen';
-  blankBtn.disabled = busy || mode === 'blank';
+  setButton(blankBtn, mode === 'blank' ? 'Unblank screen' : 'Blank screen', mode === 'blank');
+  blankBtn.disabled = busy;
 
   // Freeze
   setActive($('card-freeze'), mode === 'freeze');
   const freezeBtn = $('btn-freeze');
   const preview = $('freeze-preview');
   if (mode === 'freeze') {
-    freezeBtn.textContent = 'Screen is frozen';
+    setButton(freezeBtn, 'Unfreeze screen', true);
     $('freeze-desc').textContent = 'Holding this picture.';
     preview.hidden = false;
     const img = preview.querySelector('img');
     if (img.src !== t.preview) img.src = t.preview;
   } else {
-    freezeBtn.textContent = 'Freeze screen';
+    setButton(freezeBtn, 'Freeze screen', false);
     $('freeze-desc').textContent = mode ? 'Restore the screen first to freeze what’s live.' : 'Hold what’s showing right now.';
     preview.hidden = true;
   }
-  freezeBtn.disabled = busy || !!mode;
+  freezeBtn.disabled = busy || (!!mode && mode !== 'freeze');
 
   // Image
   setActive($('card-image'), mode === 'image');
@@ -328,10 +338,16 @@ function renderActions() {
   const showingThis = mode === 'image' && t.imageId === imageId && t.fit === fit;
   if (!state.images.length) imageBtn.textContent = 'Add an image first';
   else if (!imageId) imageBtn.textContent = 'Choose an image';
-  else if (showingThis) imageBtn.textContent = 'Showing on screen';
   else if (mode === 'image') imageBtn.textContent = 'Update screen';
   else imageBtn.textContent = 'Show image';
-  imageBtn.disabled = busy || !imageId || showingThis;
+  imageBtn.disabled = busy || !imageId;
+  // While an image is up: "Hide image" cancels it; "Update screen" appears only if the
+  // chosen image or fit differs from what's showing.
+  imageBtn.hidden = showingThis;
+  const stopBtn = $('btn-image-stop');
+  setButton(stopBtn, 'Hide image', true);
+  stopBtn.hidden = mode !== 'image';
+  stopBtn.disabled = busy;
 
   // Shortcut hints
   for (const kbd of document.querySelectorAll('[data-shortcut]')) {
@@ -489,9 +505,12 @@ function selectDisplay(id) {
 
 function wire() {
   $('identify').addEventListener('click', () => bridge.identify());
-  $('btn-blank').addEventListener('click', () => runAction('blank'));
-  $('btn-freeze').addEventListener('click', () => runAction('freeze'));
+  // The Blank and Freeze buttons cancel their own action when it's on screen.
+  const toggle = (kind) => () => (takeover(selected().id)?.mode === kind ? restoreSelected() : runAction(kind));
+  $('btn-blank').addEventListener('click', toggle('blank'));
+  $('btn-freeze').addEventListener('click', toggle('freeze'));
   $('btn-image').addEventListener('click', () => runAction('image'));
+  $('btn-image-stop').addEventListener('click', restoreSelected);
   $('btn-restore-all').addEventListener('click', () => call(bridge.restoreAll()));
   $('add-image').addEventListener('click', () => addImages(bridge.chooseImages()));
   $('library-empty').addEventListener('click', () => addImages(bridge.chooseImages()));

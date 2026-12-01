@@ -168,6 +168,11 @@ svg {
 .btn-secondary { background: var(--surface); border-color: var(--border-strong); color: var(--text); }
 .btn-secondary:hover:not(:disabled) { background: var(--surface-sunken); }
 
+/* Cancel an action that's on screen: clearly a button, but calmer than the primary. */
+.btn-stop { background: var(--surface); border-color: var(--accent); color: var(--accent); }
+.btn-stop:hover:not(:disabled) { background: var(--accent-soft); }
+.btn-stop:active:not(:disabled) { background: #E2E8F0; }
+
 .btn-ghost { background: transparent; color: var(--text-2); }
 .btn-ghost:hover:not(:disabled) { background: var(--surface-sunken); color: var(--text); }
 
@@ -319,6 +324,8 @@ svg {
 .action h3 { font-size: 15px; font-weight: 600; margin-top: 10px; }
 .action-desc { color: var(--text-2); font-size: 13px; margin: 2px 0 14px; }
 .action .btn-block { margin-top: auto; }
+.btn-row { display: flex; gap: 8px; margin-top: auto; }
+.btn-row .btn { flex: 1; }
 
 .action-head { display: flex; align-items: center; gap: 8px; }
 

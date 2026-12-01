@@ -11,7 +11,7 @@ A small Windows app that takes over any of your screens: **blank** it, **freeze*
    - **Blank**: the screen goes black.
    - **Freeze**: holds whatever is showing right now, until you restore it.
    - **Image**: shows a picture from your library, using either **Fit** (the whole image, with black bars if the shape differs) or **Fill** (covers the screen, with the edges cropped).
-3. **Restore screen** in the bar at the bottom gives the screen back. **Restore all** gives back every screen.
+3. To give the screen back, use the button in the same tile (**Unblank screen**, **Unfreeze screen** or **Hide image**) or **Restore screen** in the bar at the bottom. **Restore all** gives back every screen.
 
 Each screen is independent, so screen 2 can be blank while screen 3 shows an image. Screen Tools remembers the image and fit you last used for each screen.
 
