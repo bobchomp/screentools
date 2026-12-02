@@ -15,14 +15,18 @@ const DEFAULTS = {
   perDisplay: {},
   selectedDisplayId: null,
   windowBounds: null,
+  // Last version whose "What's new" the user has seen.
+  lastSeenVersion: null,
 };
 
 class Store {
   constructor() {
     this.file = path.join(app.getPath('userData'), 'settings.json');
     this.data = { ...DEFAULTS };
+    this.existed = false;
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      this.existed = true;
       if (raw && typeof raw === 'object') this.data = { ...DEFAULTS, ...raw };
     } catch {
       // First run or unreadable file: start from defaults.

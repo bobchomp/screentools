@@ -2,14 +2,17 @@ name: Release
 
 # Run by hand from the Actions tab ("Run workflow"). Nothing triggers it automatically.
 # Version is today's date (UTC) as YYYY.MMDD.N, where N counts releases made that day.
-# The GitHub Release is only created after the Windows installer has built successfully;
-# installed copies of Screen Tools then pick it up through the auto-updater.
+#
+#   1. Build the Windows installer, with CHANGELOG.md's "Unreleased" notes stamped as this version.
+#   2. Install it on the Windows runner and run tests/smoke.js against the installed app.
+#   3. Only if every check passes: publish the GitHub Release (installed copies then update
+#      themselves) and commit the stamped CHANGELOG.md back to main.
 
 on:
   workflow_dispatch:
     inputs:
       notes:
-        description: "Release notes (optional - leave blank to list the changes since the last release)"
+        description: "Release notes for GitHub (optional - leave blank to use CHANGELOG.md's Unreleased section)"
         required: false
         type: string
 
@@ -61,6 +64,9 @@ jobs:
       - name: Set version
         run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
 
+      - name: Stamp changelog with this version
+        run: node scripts/changelog.js stamp "${{ needs.version.outputs.version }}"
+
       - name: Build installer
         run: npx electron-builder --win --x64 --publish never
 
@@ -72,6 +78,28 @@ jobs:
             if (-not (Test-Path $f)) { throw "Missing $f" }
           }
           Get-Content dist/latest.yml
+
+      - name: Install it (per-user, silently)
+        shell: pwsh
+        run: |
+          $v = "${{ needs.version.outputs.version }}"
+          $p = Start-Process -FilePath "dist/Screen-Tools-Setup-$v.exe" -ArgumentList '/S', '/currentuser' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Screen Tools.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'Installed Screen Tools.exe not found' }
+          "Installed at $($exe.FullName)"
+          "SCREEN_TOOLS_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Test the installed app
+        run: node tests/smoke.js --exe "${{ env.SCREEN_TOOLS_EXE }}" --version "${{ needs.version.outputs.version }}" --shots test-screenshots
+
+      - name: Keep test screenshots
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-screenshots
+          path: test-screenshots
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v5
         with:
@@ -87,6 +115,15 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Stamp changelog with this version
+        run: node scripts/changelog.js stamp "${{ needs.version.outputs.version }}"
+
       - uses: actions/download-artifact@v5
         with:
           name: installer
@@ -101,6 +138,10 @@ jobs:
           ls -la dist
           if [ -n "$NOTES" ]; then
             printf '%s\n' "$NOTES" > notes.md
+          else
+            node scripts/changelog.js notes "$VERSION" > notes.md
+          fi
+          if [ -s notes.md ]; then
             notes_args=(--notes-file notes.md)
           else
             notes_args=(--generate-notes)
@@ -112,3 +153,18 @@ jobs:
             --latest \
             "${notes_args[@]}"
           echo "Published https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit the stamped changelog to main
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "Changelog: release ${VERSION}"
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" = "$GITHUB_SHA" ]; then
+            git push origin HEAD:main
+          else
+            echo "::warning::main changed while releasing, so CHANGELOG.md wasn't updated. Rename '## Unreleased' to '## ${VERSION}' by hand (above any newer notes)."
+          fi

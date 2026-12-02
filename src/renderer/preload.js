@@ -22,7 +22,16 @@ contextBridge.exposeInMainWorld('api', {
   chooseImages: () => invoke('library:choose'),
   addImageFiles: (files) => invoke('library:add', [...files].map((f) => webUtils.getPathForFile(f))),
   removeImage: (imageId) => invoke('library:remove', imageId),
+  renameImage: (imageId, name) => invoke('library:rename', imageId, name),
+  reorderImages: (ids) => invoke('library:reorder', ids),
+  sortImages: (mode) => invoke('library:sort', mode),
   openImageFolder: () => invoke('library:open-folder'),
+
+  copyDiagnostics: () => invoke('diagnostics:copy'),
+  openLogFolder: () => invoke('logs:open-folder'),
+  getWhatsNew: () => invoke('whatsnew:get'),
+  markWhatsNewSeen: () => invoke('whatsnew:seen'),
+  logError: (message) => ipcRenderer.send('log:renderer', String(message)),
 
   setSettings: (patch) => invoke('settings:set', patch),
   focusWindow: () => invoke('window:focus'),

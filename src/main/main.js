@@ -1,10 +1,13 @@
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   ipcMain,
@@ -18,9 +21,12 @@ const { Store } = require('./store');
 const { Library } = require('./library');
 const { Overlays, captureDisplay } = require('./overlays');
 const { Updater } = require('./updater');
+const logger = require('./logger');
+const changelog = require('./changelog');
 
 const APP_ID = 'com.screentools.app';
 const ICON = path.join(__dirname, '..', 'renderer', 'icon.png');
+const CHANGELOG = path.join(__dirname, '..', '..', 'CHANGELOG.md');
 
 // Hotkeys. B / F / I toggle the action on the selected screen; R restores every screen (panic key).
 const SHORTCUTS = {
@@ -29,6 +35,9 @@ const SHORTCUTS = {
   image: 'Control+Alt+I',
   restoreAll: 'Control+Alt+R',
 };
+
+// The automated test runs against a throwaway profile so it never touches real settings.
+if (process.env.SCREEN_TOOLS_USER_DATA) app.setPath('userData', process.env.SCREEN_TOOLS_USER_DATA);
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'st-image', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
@@ -53,6 +62,7 @@ let overlays;
 let updater;
 let shortcutStatus = {};
 let identifyWindows = [];
+let whatsNew = null; // sections to show once after an update, or null
 
 // ---------------------------------------------------------------------------
 // Displays
@@ -125,6 +135,7 @@ function buildState() {
     version: app.getVersion(),
     update: updater.status,
     platform: process.platform,
+    whatsNew,
   };
 }
 
@@ -198,6 +209,9 @@ const actions = {
 // Wrap handlers so the UI always gets { ok, error } rather than a rejected promise.
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_e, ...args) => {
+    if (channel.startsWith('action:') || channel.startsWith('library:') || channel === 'settings:set') {
+      console.log(`${channel}`, describeArgs(channel, args));
+    }
     try {
       const result = await fn(...args);
       return { ok: true, result };
@@ -208,6 +222,18 @@ function handle(channel, fn) {
       broadcast();
     }
   });
+}
+
+// Short, readable description of what an action was aimed at, for the log.
+function describeArgs(channel, args) {
+  if (channel.startsWith('action:') && args.length) {
+    const d = describeDisplays().find((x) => x.id === args[0]);
+    const rest = args.slice(1).filter((a) => a != null);
+    return [d ? `screen ${d.number}` : `display ${args[0]}`, ...rest].join(' ');
+  }
+  if (channel === 'library:add') return `${(args[0] || []).length} file(s)`;
+  if (channel === 'library:rename') return args[0];
+  return args.length ? JSON.stringify(args).slice(0, 200) : '';
 }
 
 function registerIpc() {
@@ -254,6 +280,20 @@ function registerIpc() {
     store.set('perDisplay', perDisplay);
   });
   handle('library:open-folder', () => shell.openPath(library.dir));
+  handle('library:rename', (imageId, name) => library.rename(imageId, name));
+  handle('library:reorder', (ids) => library.reorder(Array.isArray(ids) ? ids.filter((i) => typeof i === 'string') : []));
+  handle('library:sort', (mode) => library.sort(mode));
+
+  handle('diagnostics:copy', () => {
+    clipboard.writeText(diagnostics());
+  });
+  handle('logs:open-folder', () => shell.openPath(logger.dir()));
+  handle('whatsnew:get', () => recentChanges());
+  handle('whatsnew:seen', () => {
+    whatsNew = null;
+    store.set('lastSeenVersion', app.getVersion());
+  });
+  ipcMain.on('log:renderer', (_e, message) => console.error('Renderer:', String(message).slice(0, 2000)));
 
   handle('settings:set', (patch) => {
     if (typeof patch.fade === 'boolean') store.set('fade', patch.fade);
@@ -271,6 +311,92 @@ function registerIpc() {
     overlays.destroyAll();
     updater.install();
   });
+}
+
+// ---------------------------------------------------------------------------
+// What's new
+
+function readChangelog() {
+  try {
+    return changelog.parse(fs.readFileSync(CHANGELOG, 'utf8'));
+  } catch (err) {
+    console.error('Could not read CHANGELOG.md:', err.message);
+    return [];
+  }
+}
+
+// After an update, collect the notes for every version since the one last seen.
+function checkWhatsNew() {
+  const current = app.getVersion();
+  if (!/^\d+\.\d+\.\d+$/.test(current)) return; // running from source
+  let lastSeen = store.get('lastSeenVersion');
+  if (!lastSeen) {
+    if (!store.existed) {
+      // Fresh install: nothing is "new" yet.
+      store.set('lastSeenVersion', current);
+      return;
+    }
+    // Updated from a version that predates "What's new": show just this version's notes.
+    const previous = readChangelog().filter((s) => changelog.compare(s.version, current) < 0 && s.version !== 'Unreleased');
+    lastSeen = previous.length ? previous[0].version : '0';
+  }
+  if (changelog.compare(current, lastSeen) <= 0) return;
+  const sections = changelog.between(readChangelog(), lastSeen, current);
+  if (sections.length) {
+    whatsNew = sections.slice(0, 5);
+    console.log(`What's new: showing ${sections.map((s) => s.version).join(', ')}`);
+  } else {
+    store.set('lastSeenVersion', current);
+  }
+}
+
+// For Settings → What's new: the latest few releases (plus unreleased notes when run from source).
+function recentChanges() {
+  const current = app.getVersion();
+  const packaged = /^\d+\.\d+\.\d+$/.test(current);
+  return readChangelog()
+    .filter((s) => s.items.length && (s.version === 'Unreleased' ? !packaged : !packaged || changelog.compare(s.version, current) <= 0))
+    .slice(0, 4);
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics: everything useful for tracking down a problem, as plain text.
+
+function diagnostics() {
+  const lines = [];
+  const add = (k, v) => lines.push(`${k}: ${v}`);
+  lines.push('Screen Tools diagnostics');
+  lines.push('========================');
+  add('Created', new Date().toString());
+  add('App version', app.getVersion());
+  add('Electron / Chrome', `${process.versions.electron} / ${process.versions.chrome}`);
+  add('Windows', `${os.version ? os.version() : os.type()} (${os.release()}, ${process.arch})`);
+  add('Locale', app.getLocale());
+  add('Update status', JSON.stringify(updater.status));
+  lines.push('');
+  lines.push('Screens');
+  const control = controlDisplayId();
+  for (const d of screen.getAllDisplays()) {
+    const n = describeDisplays().find((x) => x.id === d.id);
+    const t = overlays.stateOf(d.id);
+    lines.push(
+      `  ${n ? `Screen ${n.number}` : '?'} id=${d.id} "${d.label || ''}" bounds=${JSON.stringify(d.bounds)} ` +
+        `scale=${d.scaleFactor} rotation=${d.rotation}${d.id === screen.getPrimaryDisplay().id ? ' primary' : ''}` +
+        `${d.id === control ? ' (Screen Tools window here)' : ''} state=${t ? t.mode : 'live'}`
+    );
+  }
+  lines.push('');
+  lines.push('Settings');
+  add('  Fade', store.get('fade'));
+  add('  Start with Windows', app.getLoginItemSettings().openAtLogin);
+  add('  Selected screen', selectedDisplayId());
+  add('  Shortcuts', Object.entries(SHORTCUTS).map(([k, a]) => `${k}=${a}${shortcutStatus[k] === false ? ' (unavailable)' : ''}`).join(', '));
+  add('  Library', `${library.list().length} image(s): ${library.list().map((i) => i.name).join(', ')}`);
+  lines.push('');
+  lines.push('Recent log');
+  lines.push('----------');
+  lines.push(logger.recent(300));
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -314,6 +440,7 @@ function identifyDisplays() {
 
 function registerShortcuts() {
   const send = (action) => () => {
+    console.log(`Shortcut: ${action}`);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hotkey', action);
   };
   const handlers = {
@@ -321,7 +448,10 @@ function registerShortcuts() {
     freeze: send('freeze'),
     image: send('image'),
     // The panic key works in the main process directly, whatever the UI is doing.
-    restoreAll: () => actions.restoreAll().finally(broadcast),
+    restoreAll: () => {
+      console.log('Shortcut: restore all');
+      return actions.restoreAll().finally(broadcast);
+    },
   };
   for (const [key, accel] of Object.entries(SHORTCUTS)) {
     try {
@@ -329,6 +459,7 @@ function registerShortcuts() {
     } catch {
       shortcutStatus[key] = false;
     }
+    if (!shortcutStatus[key]) console.warn(`Shortcut ${accel} is in use by another app.`);
   }
 }
 
@@ -399,6 +530,10 @@ function createMainWindow() {
 
 function start() {
   app.setAppUserModelId(APP_ID);
+  logger.init();
+  console.log(
+    `Screen Tools ${app.getVersion()} starting (Electron ${process.versions.electron}, ${os.version ? os.version() : os.type()} ${os.release()})`
+  );
 
   store = new Store();
   library = new Library(store);
@@ -407,6 +542,7 @@ function start() {
     onEscape: (id) => actions.restore(id).finally(broadcast),
   });
   updater = new Updater(broadcast);
+  checkWhatsNew();
 
   protocol.handle('st-image', (request) => {
     const url = new URL(request.url);
@@ -421,8 +557,13 @@ function start() {
   registerShortcuts();
   updater.init();
 
-  screen.on('display-added', broadcast);
+  console.log('Displays:', describeDisplays().map((d) => `${d.number}=${d.pixels.width}x${d.pixels.height}@${JSON.stringify(d.bounds)}`).join(' '));
+  screen.on('display-added', (_e, display) => {
+    console.log('Display added:', display.id, JSON.stringify(display.bounds));
+    broadcast();
+  });
   screen.on('display-removed', (_e, display) => {
+    console.log('Display removed:', display.id);
     overlays.drop(display.id);
     broadcast();
   });

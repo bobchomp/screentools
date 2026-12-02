@@ -1,0 +1,231 @@
+'use strict';
+
+// End-to-end check of Screen Tools, driven like a person would use it.
+// Runs against the source (default) or an installed/packaged copy (--exe), with a throwaway profile.
+//
+//   node tests/smoke.js                                   # from source
+//   node tests/smoke.js --exe "C:\...\Screen Tools.exe" --version 2026.1203.1 --shots out
+//
+// Exits non-zero if any check fails. The Release workflow runs this on Windows against the
+// freshly installed build and refuses to publish if it fails.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { _electron } = require('playwright-core');
+
+const args = process.argv.slice(2);
+const opt = (name) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : null;
+};
+const EXE = opt('exe');
+const VERSION = opt('version');
+const SHOTS = opt('shots');
+const ROOT = path.join(__dirname, '..');
+const FIXTURES = ['charlie', 'alpha', 'bravo'].map((n) => path.join(__dirname, 'fixtures', `${n}.png`));
+
+const results = [];
+function check(name, ok, detail = '') {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  (${detail})` : ''}`);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, timeout = 5000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch {}
+    if (Date.now() > end) return null;
+    await sleep(100);
+  }
+}
+
+async function main() {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'screen-tools-test-'));
+  // Pretend we're updating from an older version, so "What's new" should appear.
+  fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ lastSeenVersion: '2026.1201.1' }));
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+
+  const app = await _electron.launch({
+    executablePath: EXE || require('electron'),
+    // (--no-sandbox is only needed on Linux test machines, which run as root.)
+    args: [...(EXE ? [] : [ROOT]), ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
+    env: { ...process.env, SCREEN_TOOLS_USER_DATA: profile, SCREEN_TOOLS_DISABLE_UPDATES: '1' },
+    timeout: 60000,
+  });
+  const shot = async (page, name) => {
+    if (!SHOTS) return;
+    await sleep(400); // let open/close animations finish
+    await page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => {});
+  };
+
+  try {
+    const win = await app.firstWindow();
+    const errors = [];
+    win.on('pageerror', (e) => errors.push(e.message));
+    await win.waitForSelector('.screen-tile', { timeout: 30000 });
+    await sleep(500);
+    await shot(win, '01-start');
+
+    const getState = () => win.evaluate(() => window.api.getState());
+    let state = await getState();
+
+    // --- Basics
+    check('window opens with at least one screen', state.displays.length >= 1);
+    if (VERSION) check(`version is ${VERSION}`, state.version === VERSION, state.version);
+    const font = await win.evaluate(async () => {
+      await document.fonts.ready;
+      return { loaded: document.fonts.check('600 15px Poppins'), family: getComputedStyle(document.body).fontFamily };
+    });
+    check('Poppins font is loaded and used', font.loaded && font.family.startsWith('Poppins'), font.family);
+
+    if (EXE) {
+      const updateConfig = await app.evaluate(() => {
+        const file = require('path').join(process.resourcesPath, 'app-update.yml');
+        return require('fs').existsSync(file) ? require('fs').readFileSync(file, 'utf8') : '';
+      }).catch(async () =>
+        app.evaluate(() => {
+          const r = process.mainModule.require;
+          const file = r('path').join(process.resourcesPath, 'app-update.yml');
+          return r('fs').existsSync(file) ? r('fs').readFileSync(file, 'utf8') : '';
+        })
+      );
+      check('auto-update points at bobchomp/screentools', /owner:\s*bobchomp/.test(updateConfig) && /repo:\s*screentools/.test(updateConfig));
+    }
+
+    // --- What's new
+    const whatsNewOpen = await until(() => win.isVisible('#whatsnew-dialog'));
+    check("What's new appears after an update", !!whatsNewOpen || !/^\d+\.\d+\.\d+$/.test(state.version), state.version);
+    if (whatsNewOpen) {
+      const text = await win.textContent('#whatsnew-body');
+      if (VERSION) check(`What's new lists version ${VERSION}`, text.includes(VERSION), text.slice(0, 200));
+      await shot(win, '02-whats-new');
+      await win.click('#whatsnew-dialog button[value="ok"]');
+      const seen = await until(() => JSON.parse(fs.readFileSync(path.join(profile, 'settings.json'), 'utf8')).lastSeenVersion === state.version);
+      check("What's new is only shown once", seen);
+    }
+
+    // --- Library: add, sort, reorder, rename
+    await app.evaluate(({ dialog }, files) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: files });
+    }, FIXTURES);
+    await win.click('#library-empty');
+    check('images can be added to the library', await until(async () => (await win.$$('.thumb')).length === 3));
+    const libraryDir = path.join(profile, 'images');
+    check('library keeps its own copies of images', fs.readdirSync(libraryDir).filter((f) => f.endsWith('.png')).length === 3);
+
+    const names = async () => (await getState()).images.map((i) => i.name);
+    await win.click('#sort-images');
+    await win.click('#sort-menu [data-sort="name"]');
+    check('Sort → Name A–Z', await until(async () => (await names()).join() === 'alpha.png,bravo.png,charlie.png'), (await names()).join());
+
+    await win.click('.thumb:nth-child(1)', { button: 'right' });
+    await win.click('#image-menu [data-cmd="right"]');
+    check('right-click → Move later reorders', await until(async () => (await names()).join() === 'bravo.png,alpha.png,charlie.png'), (await names()).join());
+
+    await win.click('.thumb:nth-child(1)', { button: 'right' });
+    await shot(win, '03-image-menu');
+    await win.click('#image-menu [data-cmd="rename"]');
+    await win.fill('#rename-input', 'Welcome slide');
+    await win.click('#rename-dialog button[value="ok"]');
+    check('right-click → Rename', await until(async () => (await names())[0] === 'Welcome slide'), (await names()).join());
+
+    // Drag the last image to the front.
+    await win.dragAndDrop('.thumb:nth-child(3)', '.thumb:nth-child(1)', { targetPosition: { x: 4, y: 20 } });
+    check('drag to reorder', await until(async () => (await names())[0] === 'charlie.png'), (await names()).join());
+
+    // --- Takeovers on the first screen
+    state = await getState();
+    const target = state.displays[0];
+    await win.click(`.screen-tile[data-id="${target.id}"]`);
+    const overlays = () =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()
+          .filter((w) => w.webContents.getURL().includes('overlay.html'))
+          .map((w) => ({ visible: w.isVisible(), bounds: w.getBounds(), top: w.isAlwaysOnTop(), opacity: w.getOpacity() }))
+      );
+    const confirmIfAsked = async () => {
+      if (await until(() => win.isVisible('#confirm-dialog'), 1500)) await win.click('#confirm-ok');
+    };
+    // Chromium on Linux never makes a window exactly screen-sized (it's always 1px short), so
+    // allow that there. On Windows — what we ship — it must match exactly.
+    const slack = process.platform === 'linux' ? 1 : 0;
+    const covers = (o) =>
+      o && o.visible && o.top && o.bounds.x === target.bounds.x && o.bounds.y === target.bounds.y &&
+      target.bounds.width - o.bounds.width <= slack && o.bounds.width <= target.bounds.width &&
+      target.bounds.height - o.bounds.height <= slack && o.bounds.height <= target.bounds.height;
+
+    // Blank
+    await win.click('#btn-blank');
+    await confirmIfAsked();
+    let o = await until(async () => (await overlays()).find((x) => x.visible));
+    check('Blank covers the whole screen, on top', covers(o), JSON.stringify(o));
+    check('Blank is solid (not see-through)', o && o.opacity === 1);
+    await shot(win, '04-blank');
+
+    // Watchdog brings back a hidden takeover.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('overlay.html')).hide()
+    );
+    check('takeover comes back if something hides it', await until(async () => (await overlays())[0]?.visible, 2000));
+
+    await win.click('#btn-blank'); // now "Unblank screen"
+    check('Unblank from the tile', await until(async () => (await overlays()).length === 0));
+
+    // Image
+    await win.click('.thumb:nth-child(1)');
+    await win.click('#btn-image');
+    await confirmIfAsked();
+    o = await until(async () => (await overlays()).find((x) => x.visible));
+    check('Image covers the whole screen', covers(o), JSON.stringify(o));
+    const overlayPage = await until(() => app.windows().find((w) => w.url().includes('overlay.html')));
+    const imageShown = overlayPage &&
+      (await until(() => overlayPage.evaluate(() => {
+        const img = document.querySelector('#stage .layer:last-child img');
+        return !!img && img.complete && img.naturalWidth > 0;
+      })));
+    check('Image is actually displayed', imageShown);
+    if (overlayPage) await shot(overlayPage, '05-image-on-screen');
+    await win.click('#btn-image-stop');
+    check('Hide image from the tile', await until(async () => (await overlays()).length === 0));
+
+    // Freeze
+    await win.click('#btn-freeze');
+    await confirmIfAsked();
+    o = await until(async () => (await overlays()).find((x) => x.visible), 8000);
+    check('Freeze covers the whole screen', covers(o), JSON.stringify(o));
+    await win.click('#btn-freeze'); // now "Unfreeze screen"
+    check('Unfreeze from the tile', await until(async () => (await overlays()).length === 0));
+
+    // --- Help: diagnostics + log file
+    await win.click('#settings-open');
+    await shot(win, '06-settings');
+    await win.click('#copy-diagnostics');
+    const clip = await until(() =>
+      app.evaluate(({ clipboard }) => clipboard.readText()).then((t) => (t.includes('Screen Tools diagnostics') ? t : null))
+    );
+    check('Copy diagnostics puts a report on the clipboard', clip && clip.includes(state.version) && clip.includes('Recent log'));
+    const logDir = path.join(profile, 'logs');
+    const logText = fs.existsSync(logDir) ? fs.readdirSync(logDir).map((f) => fs.readFileSync(path.join(logDir, f), 'utf8')).join('') : '';
+    check('log file records what happened', logText.includes('starting') && logText.includes('action:blank'));
+    await win.click('#settings-close');
+
+    check('no errors in the window', errors.length === 0, errors.join(' | '));
+  } finally {
+    await app.close().catch(() => {});
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed.`);
+  process.exit(failed.length ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

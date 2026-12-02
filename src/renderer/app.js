@@ -215,6 +215,7 @@ function render() {
   renderRestoreBar();
   renderUpdate();
   if ($('settings-dialog').open) renderSettings();
+  maybeShowWhatsNew();
 }
 
 function renderMap() {
@@ -364,7 +365,7 @@ function renderLibrary() {
   lib.hidden = empty;
   $('library-empty').hidden = !empty;
 
-  const signature = state.images.map((i) => i.id).join(',');
+  const signature = state.images.map((i) => `${i.id}:${i.name}`).join('|');
   if (signature !== librarySignature) {
     librarySignature = signature;
     lib.replaceChildren();
@@ -374,7 +375,7 @@ function renderLibrary() {
         e.stopPropagation();
         removeImage(img);
       });
-      const thumb = el('div', { class: 'thumb', role: 'option', tabindex: '0', title: img.name, 'data-id': img.id }, [
+      const thumb = el('div', { class: 'thumb', role: 'option', tabindex: '0', title: img.name, 'data-id': img.id, draggable: 'true' }, [
         el('img', { src: img.thumbUrl, alt: img.name, loading: 'lazy', decoding: 'async', draggable: 'false' }),
         el('span', { class: 'check', html: CHECK_SVG }),
         remove,
@@ -385,6 +386,15 @@ function renderLibrary() {
       };
       thumb.addEventListener('click', choose);
       thumb.addEventListener('dblclick', () => runAction('image'));
+      thumb.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        choose();
+        const r = thumb.getBoundingClientRect();
+        // Keyboard (context-menu key / Shift+F10) gives 0,0: open the menu by the thumbnail instead.
+        const fromKeyboard = e.clientX === 0 && e.clientY === 0;
+        openImageMenu(img, fromKeyboard ? r.left + 12 : e.clientX, fromKeyboard ? r.bottom - 8 : e.clientY);
+      });
+      wireThumbDrag(thumb, img.id);
       thumb.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -407,6 +417,171 @@ function renderLibrary() {
     if (live && !tag) thumb.append(el('span', { class: 'live-tag', text: 'On screen' }));
     if (!live && tag) tag.remove();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Library: drag to reorder
+
+const DRAG_TYPE = 'application/x-screen-tools-image';
+let draggingId = null;
+
+function clearDropMarks() {
+  for (const t of document.querySelectorAll('.thumb.drop-before, .thumb.drop-after')) {
+    t.classList.remove('drop-before', 'drop-after');
+  }
+}
+
+function wireThumbDrag(thumb, id) {
+  thumb.addEventListener('dragstart', (e) => {
+    draggingId = id;
+    e.dataTransfer.setData(DRAG_TYPE, id);
+    e.dataTransfer.effectAllowed = 'move';
+    closeMenus();
+    requestAnimationFrame(() => thumb.classList.add('dragging'));
+  });
+  thumb.addEventListener('dragend', () => {
+    draggingId = null;
+    thumb.classList.remove('dragging');
+    clearDropMarks();
+  });
+  thumb.addEventListener('dragover', (e) => {
+    if (!draggingId || draggingId === id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const r = thumb.getBoundingClientRect();
+    const after = e.clientX > r.left + r.width / 2;
+    clearDropMarks();
+    thumb.classList.add(after ? 'drop-after' : 'drop-before');
+  });
+  thumb.addEventListener('drop', (e) => {
+    if (!draggingId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const after = thumb.classList.contains('drop-after');
+    const moving = draggingId;
+    clearDropMarks();
+    if (moving === id) return;
+    const ids = state.images.map((i) => i.id).filter((x) => x !== moving);
+    ids.splice(ids.indexOf(id) + (after ? 1 : 0), 0, moving);
+    applyOrder(ids);
+  });
+}
+
+// Reorder straight away in the UI, then save.
+function applyOrder(ids) {
+  const byId = new Map(state.images.map((i) => [i.id, i]));
+  state.images = ids.map((i) => byId.get(i)).filter(Boolean);
+  render();
+  bridge.reorderImages(ids).then((res) => !res.ok && toast(res.error));
+}
+
+function moveImage(img, delta) {
+  const ids = state.images.map((i) => i.id);
+  const from = ids.indexOf(img.id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= ids.length) return;
+  ids.splice(from, 1);
+  ids.splice(to, 0, img.id);
+  applyOrder(ids);
+  requestAnimationFrame(() => document.querySelector(`.thumb[data-id="${img.id}"]`)?.focus());
+}
+
+// ---------------------------------------------------------------------------
+// Library: right-click menu, rename, sort
+
+let menuImage = null;
+
+function closeMenus() {
+  $('image-menu').hidden = true;
+  $('sort-menu').hidden = true;
+  $('sort-images').setAttribute('aria-expanded', 'false');
+  menuImage = null;
+}
+
+function openImageMenu(img, x, y) {
+  closeMenus();
+  menuImage = img;
+  const menu = $('image-menu');
+  const index = state.images.findIndex((i) => i.id === img.id);
+  menu.querySelector('[data-cmd="left"]').disabled = index <= 0;
+  menu.querySelector('[data-cmd="right"]').disabled = index >= state.images.length - 1;
+  menu.hidden = false;
+  // Keep the menu inside the window.
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+  menu.querySelector('button:not(:disabled)').focus();
+}
+
+async function renameImage(img) {
+  const dialog = $('rename-dialog');
+  const input = $('rename-input');
+  input.value = img.name;
+  dialog.returnValue = '';
+  dialog.showModal();
+  // Select the name without its extension, like Windows Explorer does.
+  const dot = img.name.lastIndexOf('.');
+  input.setSelectionRange(0, dot > 0 ? dot : img.name.length);
+  const ok = await new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+  });
+  const name = input.value.trim();
+  if (!ok || !name || name === img.name) return;
+  const res = await bridge.renameImage(img.id, name);
+  if (!res.ok) toast(res.error);
+}
+
+function onImageMenu(cmd) {
+  const img = menuImage;
+  closeMenus();
+  if (!img) return;
+  if (cmd === 'show') runAction('image');
+  else if (cmd === 'rename') renameImage(img);
+  else if (cmd === 'left') moveImage(img, -1);
+  else if (cmd === 'right') moveImage(img, 1);
+  else if (cmd === 'remove') removeImage(img);
+}
+
+const SORT_LABELS = { name: 'name', newest: 'newest first', oldest: 'oldest first' };
+
+async function sortImages(mode) {
+  closeMenus();
+  const res = await bridge.sortImages(mode);
+  toast(res.ok ? `Images sorted by ${SORT_LABELS[mode]}.` : res.error);
+}
+
+// ---------------------------------------------------------------------------
+// What's new
+
+let whatsNewShown = false;
+
+function showWhatsNew(sections, { afterUpdate }) {
+  const body = $('whatsnew-body');
+  body.replaceChildren();
+  for (const s of sections) {
+    const title = s.version === 'Unreleased' ? 'Coming in the next update' : `Version ${s.version}`;
+    body.append(
+      el('section', { class: 'whatsnew-section' }, [
+        el('h3', { text: title }),
+        el('ul', {}, s.items.map((item) => el('li', { text: item }))),
+      ])
+    );
+  }
+  $('whatsnew-title').textContent = afterUpdate ? 'Screen Tools has been updated' : 'What’s new';
+  $('whatsnew-sub').textContent = afterUpdate
+    ? `You’re now on version ${state.version}. Here’s what changed.`
+    : 'Recent changes to Screen Tools.';
+  const dialog = $('whatsnew-dialog');
+  dialog.showModal();
+  if (afterUpdate) dialog.addEventListener('close', () => bridge.markWhatsNewSeen(), { once: true });
+}
+
+function maybeShowWhatsNew() {
+  if (whatsNewShown || !state.whatsNew || !state.whatsNew.length) return;
+  if (document.querySelector('dialog[open]')) return; // try again on the next state update
+  whatsNewShown = true;
+  showWhatsNew(state.whatsNew, { afterUpdate: true });
 }
 
 function renderRestoreBar() {
@@ -458,6 +633,7 @@ function renderUpdate() {
 function updateStatusText(u) {
   switch (u.state) {
     case 'dev': return 'Running from source, so updates are off.';
+    case 'disabled': return 'Updates are turned off for this test run.';
     case 'checking': return 'Checking for updates…';
     case 'up-to-date': return 'You’re up to date.';
     case 'downloading': return `Downloading version ${u.version}… ${u.percent || 0}%`;
@@ -472,7 +648,7 @@ function renderSettings() {
   $('set-fade').checked = state.settings.fade;
   $('version-label').textContent = `Version ${state.version}`;
   $('update-status').textContent = updateStatusText(state.update);
-  $('check-updates').disabled = ['dev', 'checking', 'downloading', 'ready'].includes(state.update.state);
+  $('check-updates').disabled = ['dev', 'disabled', 'checking', 'downloading', 'ready'].includes(state.update.state);
 
   const list = $('shortcut-list');
   list.replaceChildren();
@@ -556,6 +732,60 @@ function wire() {
   $('set-login').addEventListener('change', (e) => bridge.setSettings({ openAtLogin: e.target.checked }));
   $('set-fade').addEventListener('change', (e) => bridge.setSettings({ fade: e.target.checked }));
   $('open-folder').addEventListener('click', () => bridge.openImageFolder());
+
+  // Help
+  $('copy-diagnostics').addEventListener('click', async () => {
+    const btn = $('copy-diagnostics');
+    const res = await bridge.copyDiagnostics();
+    btn.textContent = res.ok ? 'Copied' : 'Couldn’t copy';
+    setTimeout(() => (btn.textContent = 'Copy diagnostics'), 2000);
+  });
+  $('open-logs').addEventListener('click', () => bridge.openLogFolder());
+  $('show-whatsnew').addEventListener('click', async () => {
+    const res = await bridge.getWhatsNew();
+    $('settings-dialog').close();
+    if (res.ok && res.result.length) showWhatsNew(res.result, { afterUpdate: false });
+    else toast('No release notes yet.');
+  });
+
+  // Library: sort menu, right-click menu
+  $('sort-images').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('sort-menu');
+    const open = menu.hidden;
+    closeMenus();
+    menu.hidden = !open;
+    $('sort-images').setAttribute('aria-expanded', String(open));
+    if (open) menu.querySelector('button').focus();
+  });
+  for (const item of document.querySelectorAll('#sort-menu [data-sort]')) {
+    item.addEventListener('click', () => sortImages(item.dataset.sort));
+  }
+  for (const item of document.querySelectorAll('#image-menu [data-cmd]')) {
+    item.addEventListener('click', () => onImageMenu(item.dataset.cmd));
+  }
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest('.menu') && !e.target.closest('#sort-images')) closeMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    const menu = e.target.closest && e.target.closest('.menu');
+    if (!menu) return;
+    const items = [...menu.querySelectorAll('button:not(:disabled)')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeMenus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(i + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i - 1 + items.length) % items.length].focus();
+    }
+  });
+  window.addEventListener('blur', closeMenus);
+  $('content-scroll')?.addEventListener('scroll', closeMenus);
+  window.addEventListener('resize', closeMenus);
   $('check-updates').addEventListener('click', () => bridge.checkForUpdates());
 
   $('update-pill').addEventListener('click', async () => {
@@ -589,8 +819,12 @@ function wire() {
   bridge.onHotkey(onHotkey);
 }
 
+// Anything that goes wrong in the window ends up in the log file too.
+window.addEventListener('error', (e) => bridge.logError(`${e.message} (${e.filename}:${e.lineno})`));
+window.addEventListener('unhandledrejection', (e) => bridge.logError(`Unhandled: ${e.reason && (e.reason.stack || e.reason)}`));
+
 wire();
-api.getState().then((initial) => {
+bridge.getState().then((initial) => {
   state = initial;
   render();
 });

@@ -169,15 +169,27 @@ class Overlays {
     const entry = this.entries.get(displayId);
     if (!entry || !entry.shown || !entry.state || entry.leaving || entry.win.isDestroyed()) return;
     const { win } = entry;
-    if (win.isMinimized()) win.restore();
-    if (!win.isVisible()) win.showInactive();
+    if (win.isMinimized()) {
+      noteFix(entry, 'was minimised');
+      win.restore();
+    }
+    if (!win.isVisible()) {
+      noteFix(entry, 'was hidden');
+      win.showInactive();
+    }
     // Re-asserting topmost moves it back to the top of the always-on-top band without
     // activating it, so the program the user switched to keeps the keyboard.
     win.setAlwaysOnTop(true, 'screen-saver');
     const want = entry.display && entry.display.bounds;
     const have = win.getBounds();
     if (want && (have.x !== want.x || have.y !== want.y || have.width !== want.width || have.height !== want.height)) {
+      // If resizing already made no difference (e.g. rounding at 125% scaling), don't keep
+      // fighting it several times a second.
+      const key = JSON.stringify(have);
+      if (entry.stuckAt === key) return;
+      noteFix(entry, `was at ${key} instead of ${JSON.stringify(want)}`);
       win.setBounds(want);
+      if (JSON.stringify(win.getBounds()) === key) entry.stuckAt = key;
     }
   }
 
@@ -223,7 +235,10 @@ class Overlays {
   // Display moved or changed resolution: keep the window covering it.
   reposition(display) {
     const entry = this.entries.get(display.id);
-    if (entry) entry.display = display;
+    if (entry) {
+      entry.display = display;
+      entry.stuckAt = null;
+    }
     if (entry && !entry.win.isDestroyed()) entry.win.setBounds(display.bounds);
   }
 
@@ -233,6 +248,15 @@ class Overlays {
     }
     this.entries.clear();
   }
+}
+
+// Log when the watchdog had to put a takeover back (at most once every 10s per screen),
+// so problems like flashing can be traced from the diagnostics.
+function noteFix(entry, what) {
+  const now = Date.now();
+  if (entry.lastFixLog && now - entry.lastFixLog < 10000) return;
+  entry.lastFixLog = now;
+  console.warn(`Watchdog: takeover on display ${entry.display ? entry.display.id : '?'} ${what}; put back.`);
 }
 
 function fadeTo(win, target, ms) {

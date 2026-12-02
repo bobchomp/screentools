@@ -16,12 +16,20 @@ class Updater {
   }
 
   set(status) {
+    if (status.state !== this.status.state || status.version !== this.status.version) {
+      console.log('Update:', status.state, status.version || '', status.message || '');
+    }
     this.status = status;
     this.onStatus(status);
   }
 
   init() {
     if (!app.isPackaged) return; // nothing to update when running from source
+    if (process.env.SCREEN_TOOLS_DISABLE_UPDATES === '1') {
+      // Used by the automated Windows test so a test run never downloads anything.
+      this.status = { state: 'disabled' };
+      return;
+    }
 
     const { autoUpdater } = require('electron-updater');
     this.autoUpdater = autoUpdater;

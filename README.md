@@ -27,7 +27,11 @@ If you take over the screen Screen Tools itself is on, it asks first, because th
 
 **Image library:** images you add are copied to `%APPDATA%\Screen Tools\images`, so they keep working if the originals are moved or deleted. Supported formats are PNG, JPG, WebP, BMP and GIF (animated GIFs play).
 
-**Settings** (the sliders icon at the top right): start with Windows (off by default), fade transitions, shortcuts, the image folder and updates.
+To tidy the library, drag images into any order, or use **Sort** to order them by name, newest or oldest. Right-click an image (or press the menu key) to show it, rename it, move it earlier or later, or remove it.
+
+**Settings** (the sliders icon at the top right): start with Windows (off by default), fade transitions, shortcuts, the image folder, help and updates.
+
+**Reporting a problem:** go to **Settings → Help → Copy diagnostics** and paste the result into your message. It includes your version, Windows version, screen layout, settings, image names (not the images themselves) and the recent log. The log lives in `%APPDATA%\Screen Tools\logs` and is kept for 7 days.
 
 Closing the window quits the app and restores every screen.
 
@@ -41,13 +45,18 @@ The app isn't code-signed, so Windows SmartScreen may show "Windows protected yo
 
 Screen Tools checks GitHub Releases at start-up and every 4 hours. Updates download in the background and install when you quit. When one is ready, a **Restart to update** button appears in the top bar.
 
+After an update, a **What's new** window shows once, listing what changed. You can see it again any time from **Settings → Help → What's new**. The notes come from [`CHANGELOG.md`](CHANGELOG.md): every noticeable change gets a plain-English line under `## Unreleased`.
+
 ### Making a release
 
 1. Open **Actions → Release → Run workflow** on GitHub. You can add release notes; if you leave them blank, the release lists the changes since the last one.
 2. The workflow:
    1. sets the version to today's date (UTC) as `YYYY.MMDD.N`, for example `2026.1201.1`, then `2026.1201.2` for a second release that day (January 5th is `2026.105.1`, because version numbers can't start with a zero);
-   2. builds the Windows installer;
-   3. creates the GitHub Release `vYYYY.MMDD.N`, but only if the build succeeded.
+   2. turns the changelog's `Unreleased` section into that version and builds the Windows installer;
+   3. **installs it on a Windows machine and tests it** with `tests/smoke.js`: the window, the Poppins font, What's new, the library, Blank, Image and Freeze covering the whole screen, the watchdog, Copy diagnostics and the log. Screenshots from the test are kept with the run;
+   4. only if every check passes, creates the GitHub Release `vYYYY.MMDD.N` and commits the updated `CHANGELOG.md` back to `main`.
+
+   If the test fails, nothing is published, and your installed copies are unaffected.
 
 Installed copies update themselves from that release. Nothing runs automatically on push.
 
@@ -62,6 +71,12 @@ npm start
 
 Running from source disables auto-update. To build an installer locally on Windows, run `npm run dist`; the result goes in `dist/`.
 
+`npm test` runs the end-to-end test against the source, using a throwaway profile so your real settings and library aren't touched. To test an installed copy instead:
+
+```bash
+node tests/smoke.js --exe "C:\Users\<you>\AppData\Local\Programs\Screen Tools\Screen Tools.exe"
+```
+
 ### Layout
 
 ```
@@ -71,10 +86,15 @@ src/main/       Electron main process
   library.js    image library (safe copies + thumbnails)
   store.js      settings in %APPDATA%\Screen Tools\settings.json
   updater.js    electron-updater wiring (GitHub Releases)
+  logger.js     log files in %APPDATA%\Screen Tools\logs
+  changelog.js  reads CHANGELOG.md for "What's new"
 src/renderer/   control window UI (HTML/CSS/JS, Poppins bundled)
 src/overlay/    what appears on a taken-over screen, and the Identify badge
 build/          installer icon
-.github/workflows/release.yml   manual release workflow
+tests/          end-to-end test (smoke.js) and its test images
+scripts/        changelog helper used by the release workflow
+CHANGELOG.md    plain-English release notes, shown in the app
+.github/workflows/release.yml   manual release workflow (build → test on Windows → publish)
 ```
 
 Poppins is bundled under the SIL Open Font License (`src/renderer/fonts/OFL.txt`).

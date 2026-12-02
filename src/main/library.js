@@ -91,6 +91,35 @@ class Library {
     return { added, skipped };
   }
 
+  rename(id, name) {
+    const clean = String(name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 120);
+    if (!clean) throw new Error('Give the image a name.');
+    if (!this.get(id)) throw new Error('That image is no longer in the library.');
+    this.store.set('images', this.list().map((img) => (img.id === id ? { ...img, name: clean } : img)));
+  }
+
+  // New order from a list of ids; anything missing from the list keeps its place at the end.
+  reorder(ids) {
+    const byId = new Map(this.list().map((img) => [img.id, img]));
+    const ordered = ids.filter((id) => byId.has(id)).map((id) => byId.get(id));
+    const rest = this.list().filter((img) => !ids.includes(img.id));
+    this.store.set('images', [...ordered, ...rest]);
+  }
+
+  sort(mode) {
+    const images = [...this.list()];
+    if (mode === 'name') {
+      images.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    } else if (mode === 'newest') {
+      images.sort((a, b) => b.addedAt.localeCompare(a.addedAt));
+    } else if (mode === 'oldest') {
+      images.sort((a, b) => a.addedAt.localeCompare(b.addedAt));
+    } else {
+      throw new Error('Unknown sort order.');
+    }
+    this.store.set('images', images);
+  }
+
   async remove(id) {
     const entry = this.get(id);
     if (!entry) return;
