@@ -8,6 +8,8 @@ const { BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
 
 const FADE_MS = 250;
 const RENDER_TIMEOUT_MS = 5000;
+// How often the watchdog puts takeovers back on top. Cheap (no repaint, never takes focus).
+const GUARD_EVERY_MS = 150;
 
 class Overlays {
   constructor({ onChange, onEscape }) {
@@ -16,6 +18,7 @@ class Overlays {
     this.pending = new Map(); // render request id -> resolve
     this.nextRequest = 1;
     this.onChange = onChange;
+    this.guardTimer = null;
 
     ipcMain.on('overlay:rendered', (_e, requestId) => {
       const resolve = this.pending.get(requestId);
@@ -73,6 +76,8 @@ class Overlays {
       maximizable: false,
       fullscreenable: false,
       skipTaskbar: true,
+      // Tool windows stay out of Alt+Tab, so switching programs never lands on a takeover.
+      type: 'toolbar',
       hasShadow: false,
       enableLargerThanScreen: true,
       alwaysOnTop: true,
@@ -86,6 +91,10 @@ class Overlays {
     });
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setMenu(null);
+    // Switching to another program: immediately put the takeover back on top.
+    win.on('blur', () => this.guardOne(display.id));
+    win.on('minimize', () => this.guardOne(display.id));
+    win.on('hide', () => this.guardOne(display.id));
     win.on('closed', () => {
       // Closed some other way (e.g. Alt+F4): treat it as a restore.
       const entry = this.entries.get(display.id);
@@ -125,27 +134,74 @@ class Overlays {
         this.entries.set(display.id, entry);
       }
       await entry.ready;
-      const firstShow = !entry.win.isVisible();
-      await this.render(entry.win, { ...payload, fade: fade && !firstShow });
+      const firstShow = !entry.shown;
+
+      // Fading in from the live screen: rather than making the window see-through (which
+      // Windows treats as a layered window, prone to flicker when switching programs), start
+      // from a snapshot of the screen and fade to the takeover inside the window. Freeze
+      // already *is* the snapshot, so it needs no fade.
+      let from = null;
+      if (firstShow && fade && payload.mode !== 'freeze') {
+        try {
+          from = (await captureDisplay(display)).toPNG();
+        } catch {
+          from = null; // no snapshot: appear instantly instead
+        }
+      }
+
+      await this.render(entry.win, { ...payload, from, fade: fade && (!firstShow || !!from) });
       entry.state = state;
       if (firstShow) {
-        entry.win.setOpacity(fade ? 0 : 1);
         entry.win.showInactive();
         entry.win.setBounds(display.bounds); // re-apply: Windows can shift bounds across mixed-DPI monitors
         entry.win.setAlwaysOnTop(true, 'screen-saver');
-        if (fade) await fadeTo(entry.win, 1, FADE_MS);
+        entry.shown = true;
+        entry.display = display;
+        if (from) entry.win.webContents.send('overlay:reveal');
+        this.startGuard();
       }
       this.onChange();
     });
+  }
+
+  // Keep one takeover visible, on top and covering its screen, whatever else happens.
+  guardOne(displayId) {
+    const entry = this.entries.get(displayId);
+    if (!entry || !entry.shown || !entry.state || entry.leaving || entry.win.isDestroyed()) return;
+    const { win } = entry;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.showInactive();
+    // Re-asserting topmost moves it back to the top of the always-on-top band without
+    // activating it, so the program the user switched to keeps the keyboard.
+    win.setAlwaysOnTop(true, 'screen-saver');
+    const want = entry.display && entry.display.bounds;
+    const have = win.getBounds();
+    if (want && (have.x !== want.x || have.y !== want.y || have.width !== want.width || have.height !== want.height)) {
+      win.setBounds(want);
+    }
+  }
+
+  startGuard() {
+    if (this.guardTimer) return;
+    this.guardTimer = setInterval(() => {
+      if (!this.entries.size) {
+        clearInterval(this.guardTimer);
+        this.guardTimer = null;
+        return;
+      }
+      for (const id of this.entries.keys()) this.guardOne(id);
+    }, GUARD_EVERY_MS);
   }
 
   restore(displayId, { fade }) {
     return this.enqueue(displayId, async () => {
       const entry = this.entries.get(displayId);
       if (!entry) return;
+      entry.leaving = true;
       this.entries.delete(displayId);
       this.onChange();
       if (entry.win.isDestroyed()) return;
+      // Only now does the window become see-through, for the fade back to the live screen.
       if (fade && entry.win.isVisible()) await fadeTo(entry.win, 0, FADE_MS);
       if (!entry.win.isDestroyed()) entry.win.destroy();
     });
@@ -167,6 +223,7 @@ class Overlays {
   // Display moved or changed resolution: keep the window covering it.
   reposition(display) {
     const entry = this.entries.get(display.id);
+    if (entry) entry.display = display;
     if (entry && !entry.win.isDestroyed()) entry.win.setBounds(display.bounds);
   }
 
