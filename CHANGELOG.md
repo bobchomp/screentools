@@ -6,6 +6,7 @@ workflow runs, it renames "Unreleased" to the new version number.
 
 ## Unreleased
 
+## 2026.1202.3
 - When you open Screen Tools and a new version is available, it now updates straight away: a window shows the download, then Screen Tools installs it and reopens. If you're offline, it opens as normal.
 
 ## 2026.1202.2
