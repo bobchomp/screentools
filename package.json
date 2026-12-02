@@ -10,7 +10,8 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win --publish never",
-    "test": "node tests/smoke.js"
+    "test": "node tests/updater.test.js && node tests/smoke.js",
+    "test:unit": "node tests/updater.test.js"
   },
   "dependencies": {
     "electron-updater": "6.8.11"
@@ -28,7 +29,7 @@
   "build": {
     "appId": "com.screentools.app",
     "productName": "Screen Tools",
-    "copyright": "Copyright © Screen Tools",
+    "copyright": "Copyright \u00a9 Screen Tools",
     "directories": {
       "output": "dist",
       "buildResources": "build"

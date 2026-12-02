@@ -43,7 +43,10 @@ The app isn't code-signed, so Windows SmartScreen may show "Windows protected yo
 
 ## Updates
 
-Screen Tools checks GitHub Releases at start-up and every 4 hours. Updates download in the background and install when you quit. When one is ready, a **Restart to update** button appears in the top bar.
+Screen Tools checks GitHub Releases as soon as it opens, and every 4 hours after that.
+
+- **Found when it opens:** the update is required. A window that can't be closed shows the download, then Screen Tools installs it and reopens by itself, with any taken-over screens restored first. If GitHub can't be reached (no internet, venue Wi-Fi) the app opens as normal. If the download fails, you can **Try again** or **Continue without updating**; the update will be required again next time.
+- **Found while you're using it:** it downloads in the background, and a **Restart to update** button appears in the top bar. It installs when you click that or quit, so a live event is never interrupted.
 
 After an update, a **What's new** window shows once, listing what changed. You can see it again any time from **Settings → Help → What's new**. The notes come from [`CHANGELOG.md`](CHANGELOG.md): every noticeable change gets a plain-English line under `## Unreleased`.
 

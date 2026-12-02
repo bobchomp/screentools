@@ -6,6 +6,8 @@ workflow runs, it renames "Unreleased" to the new version number.
 
 ## Unreleased
 
+- When you open Screen Tools and a new version is available, it now updates straight away: a window shows the download, then Screen Tools installs it and reopens. If you're offline, it opens as normal.
+
 ## 2026.1202.2
 - Rearrange your image library: drag images into any order, or use Sort to order them by name or date.
 - Right-click an image to rename or remove it.

@@ -859,3 +859,43 @@ label.setting-row { cursor: pointer; }
 .whatsnew-section li { margin-bottom: 6px; font-size: 13.5px; color: var(--text); }
 .whatsnew-section li::marker { color: var(--text-3); }
 .whatsnew-actions { padding: 16px 24px 20px; border-top: 1px solid var(--border); }
+
+/* ---------- Required update ---------- */
+.update-dialog { width: min(400px, calc(100vw - 40px)); }
+.update-icon { background: var(--accent-soft); color: var(--accent); }
+.update-dialog p { margin-bottom: 18px; }
+
+.progress {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.progress-bar {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 300ms ease;
+}
+.progress.indeterminate .progress-bar {
+  width: 35%;
+  animation: progress-slide 1.2s ease-in-out infinite;
+}
+@keyframes progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.update-dialog .dialog-actions { margin-top: 4px; }
+/* A dialog with nothing to click (e.g. while an update downloads) takes focus itself: no outline. */
+.dialog:focus-visible { outline: none; }

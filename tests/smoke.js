@@ -109,6 +109,31 @@ async function main() {
       check("What's new is only shown once", seen);
     }
 
+    // --- Required-update popup (fed each stage of an update, as the updater would send them)
+    {
+      const base = await getState();
+      const send = (update) =>
+        app.evaluate(({ BrowserWindow }, s) => {
+          const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('index.html'));
+          w.webContents.send('state', s);
+        }, { ...base, update });
+      const text = () => win.textContent('#update-dialog');
+
+      await send({ state: 'downloading', version: '9999.1.1', percent: 40, mandatory: true });
+      check('required update shows a popup', await until(() => win.isVisible('#update-dialog')));
+      check('popup shows download progress', (await text()).includes('40%'));
+      await shot(win, '02b-required-update');
+      await win.keyboard.press('Escape');
+      await sleep(300);
+      check("popup can't be closed with Esc", await win.isVisible('#update-dialog'));
+      await send({ state: 'ready', version: '9999.1.1', mandatory: true });
+      check('popup says it is installing', await until(async () => (await text()).includes('Installing')));
+      await send({ state: 'error', version: '9999.1.1', message: "Couldn't reach the update server.", mandatory: true });
+      check('failed download offers Try again / Continue', await until(() => win.isVisible('#update-retry')) && (await win.isVisible('#update-skip')));
+      await send(base.update);
+      check('popup goes away when no update is required', await until(async () => !(await win.isVisible('#update-dialog'))));
+    }
+
     // --- Library: add, sort, reorder, rename
     await app.evaluate(({ dialog }, files) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: files });

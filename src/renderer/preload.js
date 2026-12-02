@@ -37,4 +37,6 @@ contextBridge.exposeInMainWorld('api', {
   focusWindow: () => invoke('window:focus'),
   checkForUpdates: () => invoke('update:check'),
   installUpdate: () => invoke('update:install'),
+  retryUpdate: () => invoke('update:retry'),
+  skipUpdate: () => invoke('update:skip'),
 });

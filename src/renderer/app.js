@@ -165,7 +165,7 @@ function restoreSelected() {
 
 // Hotkeys toggle: pressing the same shortcut again gives the screen back.
 function onHotkey(action) {
-  if (!state) return;
+  if (!state || state.update.mandatory) return; // nothing changes while a required update installs
   const d = selected();
   const current = d && takeover(d.id);
   if (current && current.mode === action) {
@@ -215,6 +215,7 @@ function render() {
   renderRestoreBar();
   renderUpdate();
   if ($('settings-dialog').open) renderSettings();
+  renderForcedUpdate();
   maybeShowWhatsNew();
 }
 
@@ -577,7 +578,62 @@ function showWhatsNew(sections, { afterUpdate }) {
   if (afterUpdate) dialog.addEventListener('close', () => bridge.markWhatsNewSeen(), { once: true });
 }
 
+// ---------------------------------------------------------------------------
+// Required update at launch
+
+function renderForcedUpdate() {
+  const u = state.update;
+  const dialog = $('update-dialog');
+  if (!u.mandatory) {
+    if (dialog.open) dialog.close();
+    return;
+  }
+  if (!dialog.open) {
+    // Nothing else may sit on top of (or behind) the update.
+    closeMenus();
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    dialog.showModal();
+  }
+
+  const bar = $('update-bar');
+  const progress = $('update-progress');
+  const failed = u.state === 'error';
+  $('update-actions').hidden = !failed;
+  progress.hidden = failed;
+  $('update-percent').hidden = failed;
+  $('update-version').textContent = u.version ? `Version ${u.version}` : '';
+
+  if (failed) {
+    $('update-title').textContent = 'The update couldn’t finish';
+    $('update-body').textContent = `${u.message || 'Something went wrong with the update.'} You can try again, or carry on with this version for now. The update will be required again next time you open Screen Tools.`;
+    $('update-retry').disabled = false;
+    $('update-skip').disabled = false;
+    return;
+  }
+
+  $('update-title').textContent = 'Updating Screen Tools';
+  if (u.state === 'ready') {
+    $('update-body').textContent = 'Installing the update. Screen Tools will close and reopen in a moment.';
+    $('update-percent').textContent = 'Installing…';
+    progress.classList.add('indeterminate');
+    bar.style.width = '100%';
+  } else if (u.state === 'downloading') {
+    const pct = Math.max(0, Math.min(100, u.percent || 0));
+    $('update-body').textContent = 'A new version of Screen Tools is required. It’s downloading now and will install automatically.';
+    $('update-percent').textContent = `Downloading… ${pct}%`;
+    progress.classList.remove('indeterminate');
+    progress.setAttribute('aria-valuenow', String(pct));
+    bar.style.width = `${pct}%`;
+  } else {
+    $('update-body').textContent = 'Checking for the update…';
+    $('update-percent').textContent = '';
+    progress.classList.add('indeterminate');
+    bar.style.width = '35%';
+  }
+}
+
 function maybeShowWhatsNew() {
+  if (state.update.mandatory) return; // the update comes first; notes show after the restart
   if (whatsNewShown || !state.whatsNew || !state.whatsNew.length) return;
   if (document.querySelector('dialog[open]')) return; // try again on the next state update
   whatsNewShown = true;
@@ -626,7 +682,7 @@ function renderRestoreBar() {
 function renderUpdate() {
   const u = state.update;
   const pill = $('update-pill');
-  pill.hidden = u.state !== 'ready';
+  pill.hidden = u.state !== 'ready' || !!u.mandatory;
   if (u.state === 'ready') pill.title = `Version ${u.version} is ready to install`;
 }
 
@@ -787,6 +843,21 @@ function wire() {
   $('content-scroll')?.addEventListener('scroll', closeMenus);
   window.addEventListener('resize', closeMenus);
   $('check-updates').addEventListener('click', () => bridge.checkForUpdates());
+
+  // Required update: Esc can't close it; if anything closes it anyway, it comes straight back.
+  const updateDialog = $('update-dialog');
+  updateDialog.addEventListener('cancel', (e) => e.preventDefault());
+  updateDialog.addEventListener('close', () => {
+    if (state && state.update.mandatory) requestAnimationFrame(() => renderForcedUpdate());
+  });
+  $('update-retry').addEventListener('click', () => {
+    $('update-retry').disabled = true;
+    bridge.retryUpdate();
+  });
+  $('update-skip').addEventListener('click', () => {
+    $('update-skip').disabled = true;
+    bridge.skipUpdate();
+  });
 
   $('update-pill').addEventListener('click', async () => {
     if (Object.keys(state.takeovers).length) {

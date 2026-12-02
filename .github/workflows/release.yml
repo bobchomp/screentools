@@ -61,6 +61,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test the update logic
+        run: node tests/updater.test.js
+
       - name: Set version
         run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
 

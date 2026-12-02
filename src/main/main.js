@@ -307,10 +307,9 @@ function registerIpc() {
   });
 
   handle('update:check', () => updater.check());
-  handle('update:install', async () => {
-    overlays.destroyAll();
-    updater.install();
-  });
+  handle('update:install', async () => updater.install());
+  handle('update:retry', () => updater.retry());
+  handle('update:skip', () => updater.skip());
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +540,10 @@ function start() {
     onChange: broadcast,
     onEscape: (id) => actions.restore(id).finally(broadcast),
   });
-  updater = new Updater(broadcast);
+  updater = new Updater(broadcast, {
+    // Give every screen back before the app closes to install.
+    beforeInstall: () => overlays.destroyAll(),
+  });
   checkWhatsNew();
 
   protocol.handle('st-image', (request) => {

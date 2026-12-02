@@ -218,6 +218,26 @@
     </form>
   </dialog>
 
+  <!-- Required update found at launch: can't be dismissed while it downloads and installs -->
+  <dialog id="update-dialog" class="dialog update-dialog" closedby="none" aria-labelledby="update-title" aria-describedby="update-body">
+    <div class="dialog-icon update-icon">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>
+    </div>
+    <h2 id="update-title">Updating Screen Tools</h2>
+    <p id="update-body"></p>
+    <div id="update-progress" class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+      <div id="update-bar" class="progress-bar"></div>
+    </div>
+    <div class="progress-meta">
+      <span id="update-percent"></span>
+      <span id="update-version"></span>
+    </div>
+    <div id="update-actions" class="dialog-actions" hidden>
+      <button id="update-skip" class="btn btn-secondary" type="button">Continue without updating</button>
+      <button id="update-retry" class="btn btn-primary" type="button">Try again</button>
+    </div>
+  </dialog>
+
   <!-- Settings -->
   <dialog id="settings-dialog" class="dialog dialog-wide">
     <div class="dialog-head">
