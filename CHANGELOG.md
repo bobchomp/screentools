@@ -6,6 +6,7 @@ workflow runs, it renames "Unreleased" to the new version number.
 
 ## Unreleased
 
+## 2026.1202.2
 - Rearrange your image library: drag images into any order, or use Sort to order them by name or date.
 - Right-click an image to rename or remove it.
 - "What's new" — after an update, Screen Tools shows what changed (you're reading it now).
