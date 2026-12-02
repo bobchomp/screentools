@@ -102,7 +102,13 @@ async function main() {
     check("What's new appears after an update", !!whatsNewOpen || !/^\d+\.\d+\.\d+$/.test(state.version), state.version);
     if (whatsNewOpen) {
       const text = await win.textContent('#whatsnew-body');
-      if (VERSION) check(`What's new lists version ${VERSION}`, text.includes(VERSION), text.slice(0, 200));
+      if (VERSION) {
+        // A release with no changelog lines (e.g. a rebuild) has nothing of its own to list.
+        const { parse } = require('../src/main/changelog');
+        const own = parse(fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8')).find((s) => s.version === VERSION);
+        if (own && own.items.length) check(`What's new lists version ${VERSION}`, text.includes(VERSION), text.slice(0, 200));
+        else check(`What's new doesn't list ${VERSION} (no notes for it)`, !text.includes(VERSION), text.slice(0, 200));
+      }
       await shot(win, '02-whats-new');
       await win.click('#whatsnew-dialog button[value="ok"]');
       const seen = await until(() => JSON.parse(fs.readFileSync(path.join(profile, 'settings.json'), 'utf8')).lastSeenVersion === state.version);
