@@ -19,7 +19,7 @@ const {
 
 const { Store } = require('./store');
 const { Library } = require('./library');
-const { Overlays, captureDisplay } = require('./overlays');
+const { Overlays } = require('./overlays');
 const { Updater } = require('./updater');
 const logger = require('./logger');
 const changelog = require('./changelog');
@@ -173,14 +173,8 @@ const actions = {
   async freeze(id) {
     const display = requireDisplay(id);
     if (overlays.stateOf(id)) throw new Error('Restore this screen first, then freeze what is live.');
-    const frame = await captureDisplay(display);
-    const preview = frame.resize({ width: 360, quality: 'good' }).toDataURL();
-    await overlays.apply(
-      display,
-      { mode: 'freeze', frame: frame.toPNG() },
-      { mode: 'freeze', preview },
-      { fade: store.get('fade') }
-    );
+    // The takeover window captures the screen itself, at the last moment (see overlays.apply).
+    await overlays.apply(display, { mode: 'freeze' }, { mode: 'freeze' }, { fade: store.get('fade') });
   },
 
   async image(id, imageId, fit) {

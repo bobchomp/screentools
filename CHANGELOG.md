@@ -5,6 +5,7 @@ Add a line under "Unreleased" for every change people will notice. When the Rele
 workflow runs, it renames "Unreleased" to the new version number.
 
 ## Unreleased
+- Freezing a screen no longer stutters. Screen Tools now takes the picture of that screen at the very moment it freezes, so it no longer jumps back a moment.
 
 ## 2026.1202.4
 ## 2026.1202.3

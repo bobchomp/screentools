@@ -35,3 +35,10 @@ html, body {
 .layer img.fit { object-fit: contain; }
 .layer img.fill { object-fit: cover; }
 .layer img.frozen { object-fit: fill; }
+
+/* Live capture of the screen (freeze, and the starting picture for fades). */
+.layer canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}

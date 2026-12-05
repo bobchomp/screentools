@@ -229,6 +229,17 @@ async function main() {
     await confirmIfAsked();
     o = await until(async () => (await overlays()).find((x) => x.visible), 8000);
     check('Freeze covers the whole screen', covers(o), JSON.stringify(o));
+    const freezePage = await until(() => app.windows().find((w) => w.url().includes('overlay.html')));
+    const frozen = freezePage &&
+      (await until(() => freezePage.evaluate(() => {
+        const c = document.querySelector('#stage .layer canvas.frozen');
+        return c && c.width > 0 && c.height > 0 ? `${c.width}x${c.height}` : null;
+      })));
+    check('Freeze captures the screen live (no fallback)', !!frozen, String(frozen));
+    check('Freeze tile shows a preview', await until(async () => {
+      const t = (await getState()).takeovers[target.id];
+      return t && t.mode === 'freeze' && typeof t.preview === 'string' && t.preview.startsWith('data:image/');
+    }));
     await win.click('#btn-freeze'); // now "Unfreeze screen"
     check('Unfreeze from the tile', await until(async () => (await overlays()).length === 0));
 

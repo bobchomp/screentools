@@ -20,11 +20,11 @@ class Overlays {
     this.onChange = onChange;
     this.guardTimer = null;
 
-    ipcMain.on('overlay:rendered', (_e, requestId) => {
+    ipcMain.on('overlay:rendered', (_e, requestId, info) => {
       const resolve = this.pending.get(requestId);
       if (resolve) {
         this.pending.delete(requestId);
-        resolve();
+        resolve(info || {});
       }
     });
     ipcMain.on('overlay:escape', (e) => {
@@ -112,11 +112,11 @@ class Overlays {
       const requestId = this.nextRequest++;
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
-        resolve();
+        resolve({ timedOut: true });
       }, RENDER_TIMEOUT_MS);
-      this.pending.set(requestId, () => {
+      this.pending.set(requestId, (info) => {
         clearTimeout(timer);
-        resolve();
+        resolve(info);
       });
       win.webContents.send('overlay:render', { ...payload, requestId });
     });
@@ -135,21 +135,35 @@ class Overlays {
       }
       await entry.ready;
       const firstShow = !entry.shown;
+      const freeze = payload.mode === 'freeze';
+      const fadeFromLive = firstShow && fade && !freeze;
 
-      // Fading in from the live screen: rather than making the window see-through (which
-      // Windows treats as a layered window, prone to flicker when switching programs), start
-      // from a snapshot of the screen and fade to the takeover inside the window. Freeze
-      // already *is* the snapshot, so it needs no fade.
-      let from = null;
-      if (firstShow && fade && payload.mode !== 'freeze') {
+      // Freeze (and fading in from the live screen) need a picture of the screen. The overlay
+      // window — already loaded but still hidden — grabs it itself, straight from a live capture
+      // of just this screen, as the very last step before it's shown. So what freezes is what was
+      // on screen a moment ago, not half a second ago (which made video visibly jump back).
+      let capture = null;
+      if (freeze || fadeFromLive) {
         try {
-          from = (await captureDisplay(display)).toPNG();
-        } catch {
-          from = null; // no snapshot: appear instantly instead
+          capture = { sourceId: await screenSourceId(display), ...physicalSize(display) };
+        } catch (err) {
+          console.warn('Live capture unavailable:', err.message);
         }
       }
 
-      await this.render(entry.win, { ...payload, from, fade: fade && (!firstShow || !!from) });
+      let reply = await this.render(entry.win, { ...payload, capture, fadeFromLive, fade: fade && !firstShow });
+
+      if (freeze && !reply.captured) {
+        // Fallback: the older whole-desktop snapshot.
+        console.warn('Freeze: live capture failed, using a desktop snapshot instead', reply.error || '');
+        const frame = await captureDisplay(display);
+        reply = await this.render(entry.win, { mode: 'freeze', frame: frame.toPNG() });
+        reply.preview = frame.resize({ width: 360, quality: 'good' }).toDataURL();
+      }
+      if (freeze) {
+        state = { ...state, preview: reply.preview || null };
+        if (reply.msSinceCapture != null) console.log(`Freeze: picture taken ${reply.msSinceCapture}ms before showing`);
+      }
       entry.state = state;
       if (firstShow) {
         entry.win.showInactive();
@@ -157,7 +171,7 @@ class Overlays {
         entry.win.setAlwaysOnTop(true, 'screen-saver');
         entry.shown = true;
         entry.display = display;
-        if (from) entry.win.webContents.send('overlay:reveal');
+        if (reply.reveal) entry.win.webContents.send('overlay:reveal');
         this.startGuard();
       }
       this.onChange();
@@ -280,13 +294,28 @@ function fadeTo(win, target, ms) {
   });
 }
 
-// Grab a still frame of one display (without the cursor).
-async function captureDisplay(display) {
-  const size = {
+function physicalSize(display) {
+  return {
     width: Math.round(display.size.width * display.scaleFactor),
     height: Math.round(display.size.height * display.scaleFactor),
   };
-  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+}
+
+// The capture source id for a display. Zero-size thumbnails: no picture is taken, so it's cheap.
+async function screenSourceId(display) {
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+  let source = sources.find((s) => s.display_id === String(display.id));
+  if (!source) {
+    const index = screen.getAllDisplays().findIndex((d) => d.id === display.id);
+    source = sources[index];
+  }
+  if (!source) throw new Error('No capture source for that screen.');
+  return source.id;
+}
+
+// Fallback: grab a still frame of one display from a whole-desktop snapshot (without the cursor).
+async function captureDisplay(display) {
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: physicalSize(display) });
   let source = sources.find((s) => s.display_id === String(display.id));
   if (!source) {
     const index = screen.getAllDisplays().findIndex((d) => d.id === display.id);
