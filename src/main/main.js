@@ -552,10 +552,14 @@ function start() {
   createMainWindow();
   registerShortcuts();
   updater.init();
+  // Have a hidden takeover window waiting for every screen, so actions are instant.
+  // (After the control window, so it never slows down opening the app.)
+  mainWindow.once('show', () => setTimeout(() => overlays.prepareAll(), 500));
 
   console.log('Displays:', describeDisplays().map((d) => `${d.number}=${d.pixels.width}x${d.pixels.height}@${JSON.stringify(d.bounds)}`).join(' '));
   screen.on('display-added', (_e, display) => {
     console.log('Display added:', display.id, JSON.stringify(display.bounds));
+    overlays.prepare(display);
     broadcast();
   });
   screen.on('display-removed', (_e, display) => {

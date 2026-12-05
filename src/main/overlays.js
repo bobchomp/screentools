@@ -1,7 +1,13 @@
 'use strict';
 
-// Full-screen takeover windows, one per controlled display.
-// A takeover is { mode: 'blank' } | { mode: 'freeze', frame } | { mode: 'image', imageId, fit }.
+// Full-screen takeover windows, one per display.
+// A takeover is { mode: 'blank' } | { mode: 'freeze' } | { mode: 'image', imageId, fit }.
+//
+// Every screen has a hidden takeover window loaded and waiting, so blanking, freezing or
+// showing an image never waits for a window to be created. Freeze takes its picture at the
+// last moment (with Windows' own screenshot, which leaves out the mouse pointer) and hands
+// the raw pixels straight to the waiting window, so it appears almost instantly and shows
+// what was on screen when you pressed it.
 
 const path = require('path');
 const { BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
@@ -13,12 +19,13 @@ const GUARD_EVERY_MS = 150;
 
 class Overlays {
   constructor({ onChange, onEscape }) {
-    this.entries = new Map(); // displayId -> { win, state, ready }
+    this.entries = new Map(); // displayId -> { win, state, ready, shown, display }
     this.queues = new Map(); // displayId -> promise chain, so actions on one screen never overlap
     this.pending = new Map(); // render request id -> resolve
     this.nextRequest = 1;
     this.onChange = onChange;
     this.guardTimer = null;
+    this.closing = false;
 
     ipcMain.on('overlay:rendered', (_e, requestId, info) => {
       const resolve = this.pending.get(requestId);
@@ -101,10 +108,34 @@ class Overlays {
       if (entry && entry.win === win) {
         this.entries.delete(display.id);
         this.onChange();
+        if (!this.closing) setTimeout(() => this.prepareById(display.id), 300);
       }
     });
-    const ready = win.loadFile(path.join(__dirname, '..', 'overlay', 'overlay.html'));
-    return { win, state: null, ready };
+    const entry = { win, state: null, shown: false, loaded: false, display };
+    entry.ready = win
+      .loadFile(path.join(__dirname, '..', 'overlay', 'overlay.html'))
+      .then(() => {
+        entry.loaded = true;
+      })
+      .catch((err) => console.warn('Takeover window failed to load:', err.message));
+    return entry;
+  }
+
+  // Have a hidden takeover window loaded and waiting for this screen.
+  prepare(display) {
+    if (this.closing) return;
+    const entry = this.entries.get(display.id);
+    if (entry && !entry.win.isDestroyed()) return;
+    this.entries.set(display.id, this.createWindow(display));
+  }
+
+  prepareAll() {
+    for (const display of screen.getAllDisplays()) this.prepare(display);
+  }
+
+  prepareById(displayId) {
+    const display = screen.getAllDisplays().find((d) => d.id === displayId);
+    if (display) this.prepare(display);
   }
 
   render(win, payload) {
@@ -127,43 +158,41 @@ class Overlays {
    * (mode plus imageUrl/fit or a PNG frame), `state` is what we report back to the UI.
    */
   apply(display, payload, state, { fade }) {
+    const pressedAt = Date.now();
     return this.enqueue(display.id, async () => {
       let entry = this.entries.get(display.id);
       if (!entry || entry.win.isDestroyed()) {
         entry = this.createWindow(display);
         this.entries.set(display.id, entry);
       }
+      const wasWaiting = entry.loaded;
       await entry.ready;
       const firstShow = !entry.shown;
       const freeze = payload.mode === 'freeze';
       const fadeFromLive = firstShow && fade && !freeze;
 
-      // Freeze (and fading in from the live screen) need a picture of the screen. The overlay
-      // window — already loaded but still hidden — grabs it itself, straight from a live capture
-      // of just this screen, as the very last step before it's shown. So what freezes is what was
-      // on screen a moment ago, not half a second ago (which made video visibly jump back).
-      let capture = null;
+      // Freeze (and fading in from the live screen) need a picture of the screen, taken as the
+      // very last step before the window is shown.
+      let shot = null;
+      let shotAt = 0;
       if (freeze || fadeFromLive) {
         try {
-          capture = { sourceId: await screenSourceId(display), ...physicalSize(display) };
+          shot = await captureDisplay(display);
+          shotAt = Date.now();
         } catch (err) {
-          console.warn('Live capture unavailable:', err.message);
+          if (freeze) throw err;
+          console.warn('No picture of the live screen to fade from:', err.message);
         }
       }
 
-      let reply = await this.render(entry.win, { ...payload, capture, fadeFromLive, fade: fade && !firstShow });
+      const reply = await this.render(entry.win, {
+        ...payload,
+        picture: shot ? rawPixels(shot) : null,
+        fadeFromLive: fadeFromLive && !!shot,
+        fade: fade && !firstShow,
+      });
+      if (reply.timedOut) console.warn(`Takeover on display ${display.id} was slow to draw.`);
 
-      if (freeze && !reply.captured) {
-        // Fallback: the older whole-desktop snapshot.
-        console.warn('Freeze: live capture failed, using a desktop snapshot instead', reply.error || '');
-        const frame = await captureDisplay(display);
-        reply = await this.render(entry.win, { mode: 'freeze', frame: frame.toPNG() });
-        reply.preview = frame.resize({ width: 360, quality: 'good' }).toDataURL();
-      }
-      if (freeze) {
-        state = { ...state, preview: reply.preview || null };
-        if (reply.msSinceCapture != null) console.log(`Freeze: picture taken ${reply.msSinceCapture}ms before showing`);
-      }
       entry.state = state;
       if (firstShow) {
         entry.win.showInactive();
@@ -173,6 +202,15 @@ class Overlays {
         entry.display = display;
         if (reply.reveal) entry.win.webContents.send('overlay:reveal');
         this.startGuard();
+      }
+      if (freeze) {
+        const now = Date.now();
+        console.log(
+          `Freeze: on screen ${now - pressedAt}ms after pressing; picture ${now - shotAt}ms old` +
+            (wasWaiting ? '' : ' (window was still loading)')
+        );
+        // The tile's preview is made after the freeze is already showing, so it never delays it.
+        entry.state = { ...state, preview: shot.resize({ width: 360, quality: 'good' }).toDataURL() };
       }
       this.onChange();
     });
@@ -210,7 +248,7 @@ class Overlays {
   startGuard() {
     if (this.guardTimer) return;
     this.guardTimer = setInterval(() => {
-      if (!this.entries.size) {
+      if (![...this.entries.values()].some((e) => e.shown)) {
         clearInterval(this.guardTimer);
         this.guardTimer = null;
         return;
@@ -230,11 +268,13 @@ class Overlays {
       // Only now does the window become see-through, for the fade back to the live screen.
       if (fade && entry.win.isVisible()) await fadeTo(entry.win, 0, FADE_MS);
       if (!entry.win.isDestroyed()) entry.win.destroy();
+      // Get a fresh hidden window ready for next time.
+      setTimeout(() => this.prepareById(displayId), 300);
     });
   }
 
   restoreAll({ fade }) {
-    return Promise.all([...this.entries.keys()].map((id) => this.restore(id, { fade })));
+    return Promise.all(this.activeIds().map((id) => this.restore(id, { fade })));
   }
 
   // Display unplugged: drop its window immediately.
@@ -249,6 +289,13 @@ class Overlays {
   // Display moved or changed resolution: keep the window covering it.
   reposition(display) {
     const entry = this.entries.get(display.id);
+    if (entry && !entry.shown) {
+      // Just a waiting window: replace it with one made for the new size.
+      this.entries.delete(display.id);
+      if (!entry.win.isDestroyed()) entry.win.destroy();
+      this.prepare(display);
+      return;
+    }
     if (entry) {
       entry.display = display;
       entry.stuckAt = null;
@@ -257,6 +304,7 @@ class Overlays {
   }
 
   destroyAll() {
+    this.closing = true;
     for (const entry of this.entries.values()) {
       if (!entry.win.isDestroyed()) entry.win.destroy();
     }
@@ -301,19 +349,13 @@ function physicalSize(display) {
   };
 }
 
-// The capture source id for a display. Zero-size thumbnails: no picture is taken, so it's cheap.
-async function screenSourceId(display) {
-  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-  let source = sources.find((s) => s.display_id === String(display.id));
-  if (!source) {
-    const index = screen.getAllDisplays().findIndex((d) => d.id === display.id);
-    source = sources[index];
-  }
-  if (!source) throw new Error('No capture source for that screen.');
-  return source.id;
+// Uncompressed pixels (BGRA) for the overlay to draw directly: much faster than PNG.
+function rawPixels(image) {
+  const { width, height } = image.getSize();
+  return { width, height, data: image.toBitmap() };
 }
 
-// Fallback: grab a still frame of one display from a whole-desktop snapshot (without the cursor).
+// A still picture of one display, without the mouse pointer.
 async function captureDisplay(display) {
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: physicalSize(display) });
   let source = sources.find((s) => s.display_id === String(display.id));

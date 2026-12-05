@@ -179,6 +179,23 @@ async function main() {
           .filter((w) => w.webContents.getURL().includes('overlay.html'))
           .map((w) => ({ visible: w.isVisible(), bounds: w.getBounds(), top: w.isAlwaysOnTop(), opacity: w.getOpacity() }))
       );
+    const visibleOverlays = async () => (await overlays()).filter((x) => x.visible);
+    // The overlay page that is currently showing (hidden ones wait, ready, for every screen).
+    const shownOverlayPage = () =>
+      until(async () => {
+        for (const p of app.windows().filter((w) => w.url().includes('overlay.html'))) {
+          if (await p.evaluate(() => document.visibilityState === 'visible').catch(() => false)) return p;
+        }
+        return null;
+      });
+    check(
+      'takeover windows are ready in advance (hidden)',
+      await until(async () => {
+        const all = await overlays();
+        return all.length >= state.displays.length && all.every((x) => !x.visible);
+      }),
+      JSON.stringify(await overlays())
+    );
     const confirmIfAsked = async () => {
       if (await until(() => win.isVisible('#confirm-dialog'), 1500)) await win.click('#confirm-ok');
     };
@@ -200,12 +217,12 @@ async function main() {
 
     // Watchdog brings back a hidden takeover.
     await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('overlay.html')).hide()
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('overlay.html') && w.isVisible()).hide()
     );
-    check('takeover comes back if something hides it', await until(async () => (await overlays())[0]?.visible, 2000));
+    check('takeover comes back if something hides it', await until(async () => (await visibleOverlays()).length === 1, 2000));
 
     await win.click('#btn-blank'); // now "Unblank screen"
-    check('Unblank from the tile', await until(async () => (await overlays()).length === 0));
+    check('Unblank from the tile', await until(async () => (await visibleOverlays()).length === 0));
 
     // Image
     await win.click('.thumb:nth-child(1)');
@@ -213,7 +230,7 @@ async function main() {
     await confirmIfAsked();
     o = await until(async () => (await overlays()).find((x) => x.visible));
     check('Image covers the whole screen', covers(o), JSON.stringify(o));
-    const overlayPage = await until(() => app.windows().find((w) => w.url().includes('overlay.html')));
+    const overlayPage = await shownOverlayPage();
     const imageShown = overlayPage &&
       (await until(() => overlayPage.evaluate(() => {
         const img = document.querySelector('#stage .layer:last-child img');
@@ -222,26 +239,57 @@ async function main() {
     check('Image is actually displayed', imageShown);
     if (overlayPage) await shot(overlayPage, '05-image-on-screen');
     await win.click('#btn-image-stop');
-    check('Hide image from the tile', await until(async () => (await overlays()).length === 0));
+    check('Hide image from the tile', await until(async () => (await visibleOverlays()).length === 0));
 
-    // Freeze
+    // Freeze. Put a bright red square on the screen first, to check the frozen picture is
+    // really what was on screen (and in the right colours).
+    const red = { x: 120, y: 120, size: 160 };
+    await app.evaluate(async ({ BrowserWindow }, { bounds, red }) => {
+      const w = new BrowserWindow({
+        x: bounds.x + red.x, y: bounds.y + red.y, width: red.size, height: red.size,
+        frame: false, show: false, focusable: false, alwaysOnTop: true, backgroundColor: '#ff0000', title: 'test-red',
+      });
+      await w.loadURL('about:blank');
+      w.showInactive();
+    }, { bounds: target.bounds, red });
+    await sleep(800);
     await win.click('#btn-freeze');
     await confirmIfAsked();
     o = await until(async () => (await overlays()).find((x) => x.visible), 8000);
     check('Freeze covers the whole screen', covers(o), JSON.stringify(o));
-    const freezePage = await until(() => app.windows().find((w) => w.url().includes('overlay.html')));
-    const frozen = freezePage &&
-      (await until(() => freezePage.evaluate(() => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'test-red')?.destroy());
+    const freezePage = await shownOverlayPage();
+    const pixel = freezePage &&
+      (await until(() => freezePage.evaluate(({ red, scale }) => {
         const c = document.querySelector('#stage .layer canvas.frozen');
-        return c && c.width > 0 && c.height > 0 ? `${c.width}x${c.height}` : null;
-      })));
-    check('Freeze captures the screen live (no fallback)', !!frozen, String(frozen));
+        if (!c || !c.width) return null;
+        const at = Math.round((red.x + red.size / 2) * scale);
+        const [r, g, b] = c.getContext('2d').getImageData(at, at, 1, 1).data;
+        return { r, g, b, size: `${c.width}x${c.height}` };
+      }, { red, scale: target.pixels.width / target.bounds.width })));
+    check('Freeze shows what was on screen, in the right colours', pixel && pixel.r > 200 && pixel.g < 60 && pixel.b < 60, JSON.stringify(pixel));
     check('Freeze tile shows a preview', await until(async () => {
       const t = (await getState()).takeovers[target.id];
       return t && t.mode === 'freeze' && typeof t.preview === 'string' && t.preview.startsWith('data:image/');
     }));
     await win.click('#btn-freeze'); // now "Unfreeze screen"
-    check('Unfreeze from the tile', await until(async () => (await overlays()).length === 0));
+    check('Unfreeze from the tile', await until(async () => (await visibleOverlays()).length === 0));
+
+    // Freeze again (the usual case: a ready window waiting) and time it.
+    await sleep(1000);
+    await win.click('#btn-freeze');
+    await confirmIfAsked();
+    await until(async () => (await visibleOverlays()).length === 1, 8000);
+    await win.click('#btn-freeze');
+    await until(async () => (await visibleOverlays()).length === 0);
+    const readLog = () => {
+      const dir = path.join(profile, 'logs');
+      return fs.existsSync(dir) ? fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('') : '';
+    };
+    const timings = readLog().match(/Freeze: on screen \d+ms after pressing[^\n]*/g) || [];
+    timings.forEach((t) => console.log('      ' + t.trim()));
+    const lastMs = timings.length ? Number(/on screen (\d+)ms/.exec(timings[timings.length - 1])[1]) : null;
+    check('Freeze appears quickly (under 0.5 s)', lastMs != null && lastMs < 500, `${lastMs}ms`);
 
     // --- Help: diagnostics + log file
     await win.click('#settings-open');

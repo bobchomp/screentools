@@ -5,6 +5,7 @@ Add a line under "Unreleased" for every change people will notice. When the Rele
 workflow runs, it renames "Unreleased" to the new version number.
 
 ## Unreleased
+- Freeze is instant again. Screen Tools now keeps a takeover ready for every screen, so freezing (and blanking or showing an image) appears straight away, still showing exactly what was on screen when you pressed it.
 
 ## 2026.1205.1
 - Freezing a screen no longer stutters. Screen Tools now takes the picture of that screen at the very moment it freezes, so it no longer jumps back a moment.
