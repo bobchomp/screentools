@@ -56,7 +56,7 @@ After an update, a **What's new** window shows once, listing what changed. You c
 2. The workflow:
    1. sets the version to today's date (UTC) as `YYYY.MMDD.N`, for example `2026.1201.1`, then `2026.1201.2` for a second release that day (January 5th is `2026.105.1`, because version numbers can't start with a zero);
    2. turns the changelog's `Unreleased` section into that version and builds the Windows installer;
-   3. **installs it on a Windows machine and tests it** with `tests/smoke.js`: the window, the Poppins font, What's new, the library, Blank, Image and Freeze covering the whole screen, Freeze showing the right picture within half a second, the watchdog, Copy diagnostics and the log. Screenshots from the test are kept with the run;
+   3. **installs it on a Windows machine and tests it** with `tests/smoke.js`: the window, the Poppins font, What's new, the library, Blank, Image and Freeze covering the whole screen, Freeze showing the right picture within half a second, nothing flashing on screen as Freeze appears (`tests/flash-probe.js`, which watches a screen pixel while it happens), the watchdog, Copy diagnostics and the log. Screenshots from the test are kept with the run;
    4. only if every check passes, creates the GitHub Release `vYYYY.MMDD.N` and commits the updated `CHANGELOG.md` back to `main`.
 
    If the test fails, nothing is published, and your installed copies are unaffected.

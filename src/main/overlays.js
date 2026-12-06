@@ -13,8 +13,10 @@ const path = require('path');
 const { BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
 
 const FADE_MS = 250;
-// TEMPORARY: how a takeover is first shown, to compare for flashes on Windows (tests/flash-probe.js).
-const EXPERIMENT = process.env.SCREEN_TOOLS_SHOW || 'invisible-first-wait';
+// On Windows a transparent window is left out of screenshots, so the takeover can go on screen
+// (transparent) before Freeze takes its picture, keeping the picture as fresh as possible.
+// Elsewhere (only the Linux test machines) it's shown after the picture is taken.
+const SHOW_BEFORE_CAPTURE = process.platform === 'win32';
 const RENDER_TIMEOUT_MS = 5000;
 // How often the watchdog puts takeovers back on top. Cheap (no repaint, never takes focus).
 const GUARD_EVERY_MS = 150;
@@ -172,12 +174,12 @@ class Overlays {
       const firstShow = !entry.shown;
       const freeze = payload.mode === 'freeze';
       const fadeFromLive = firstShow && fade && !freeze;
-      const before = EXPERIMENT === 'invisible-after' ? false : true;
+      const before = SHOW_BEFORE_CAPTURE;
 
       // Windows paints a window black for a frame or two when it is first shown, before its
       // content arrives (measured on Windows: 16-33ms, every time). So the takeover is put on
       // screen fully transparent, draws its content there, and only then becomes opaque, in one
-      // step. Being transparent, it isn't in the picture Freeze takes either.
+      // step. (Checked on Windows by tests/flash-probe.js in the Release workflow.)
       if (firstShow && before) this.showTransparent(entry, display);
 
       // Freeze (and fading in from the live screen) need a picture of the screen, taken as the
@@ -206,7 +208,7 @@ class Overlays {
       entry.state = state;
       if (firstShow) {
         if (!before) this.showTransparent(entry, display);
-        if (EXPERIMENT !== 'invisible-first') await this.render(entry.win, { mode: 'noop' }); // one more frame on screen
+        if (!before) await this.render(entry.win, { mode: 'noop' }); // let it paint on screen first
         entry.win.setOpacity(1);
         entry.shown = true;
         entry.display = display;

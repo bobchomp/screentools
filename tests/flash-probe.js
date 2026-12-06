@@ -1,13 +1,15 @@
 'use strict';
 
-// Windows-only diagnostic: does anything flash on screen when a takeover appears?
+// Windows-only check: does anything flash on screen when Freeze appears?
 //
 // Puts a red square on the screen, then samples one pixel in the middle of it as fast as
 // Windows allows while Freeze happens. A correct freeze shows red the whole time (the live red
 // square, then the frozen picture of it). Anything else (black, the desktop...) is a flash, and
-// the log says what colour and for how long.
+// the log says what colour and for how long. (Windows briefly shows a newly shown window as
+// black; see "showTransparent" in src/main/overlays.js.) Exits non-zero on any flash.
+// The Release workflow runs it against the installed app.
 //
-//   node tests/flash-probe.js --exe "dist\win-unpacked\Screen Tools.exe" [--modes ready,fresh] [--runs 3]
+//   node tests/flash-probe.js --exe "C:\...\Screen Tools.exe" [--runs 3]
 
 const fs = require('fs');
 const os = require('os');
@@ -21,7 +23,6 @@ const opt = (name, dflt) => {
   return i >= 0 ? args[i + 1] : dflt;
 };
 const EXE = opt('exe');
-const MODES = opt('modes', 'ready').split(',');
 const RUNS = Number(opt('runs', '3'));
 const ACTIONS = opt('actions', 'freeze').split(',');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -90,11 +91,14 @@ function summarise(text) {
   return { samples, flashes, changes: changes.map((c) => `${c.t}:${c.c}`).join(' ') };
 }
 
-async function runMode(mode) {
+let failures = 0;
+const mode = 'probe';
+
+async function run() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'st-flash-'));
   const app = await _electron.launch({
     executablePath: EXE,
-    env: { ...process.env, SCREEN_TOOLS_USER_DATA: profile, SCREEN_TOOLS_DISABLE_UPDATES: '1', SCREEN_TOOLS_SHOW: mode },
+    env: { ...process.env, SCREEN_TOOLS_USER_DATA: profile, SCREEN_TOOLS_DISABLE_UPDATES: '1' },
     timeout: 60000,
   });
   const win = await app.firstWindow();
@@ -141,6 +145,7 @@ async function runMode(mode) {
       // Straight to the action (no confirmation click, which would also change the screen).
       await win.evaluate(({ action, id }) => window.api[action](id), { action, id: target.id }).catch((e) => console.log('action failed', e.message));
       const result = summarise(await s.done);
+      if (result.flashes.length || Number(result.samples) < 50) failures++;
       console.log(`[${mode}] ${action} #${run}: ${result.flashes.length ? 'FLASH ' + result.flashes.join(', ') : 'no flash'}  (${result.samples} samples)`);
       console.log(`         ${result.changes}`);
       await until(async () => (await visible()) === 1);
@@ -154,12 +159,12 @@ async function runMode(mode) {
   await app.close();
 }
 
-(async () => {
-  for (const mode of MODES) {
-    try {
-      await runMode(mode);
-    } catch (err) {
-      console.log(`[${mode}] probe failed: ${err.stack}`);
-    }
-  }
-})();
+run()
+  .then(() => {
+    console.log(failures ? `${failures} freeze(s) flashed.` : 'No flashes.');
+    process.exit(failures ? 1 : 0);
+  })
+  .catch((err) => {
+    console.log(`Probe failed: ${err.stack}`);
+    process.exit(1);
+  });

@@ -96,6 +96,9 @@ jobs:
       - name: Test the installed app
         run: node tests/smoke.js --exe "${{ env.SCREEN_TOOLS_EXE }}" --version "${{ needs.version.outputs.version }}" --shots test-screenshots
 
+      - name: Check nothing flashes when freezing
+        run: node tests/flash-probe.js --exe "${{ env.SCREEN_TOOLS_EXE }}" --runs 3
+
       - name: Keep test screenshots
         if: always()
         uses: actions/upload-artifact@v5
