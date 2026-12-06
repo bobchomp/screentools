@@ -13,6 +13,8 @@ const path = require('path');
 const { BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
 
 const FADE_MS = 250;
+// TEMPORARY: how a takeover is first shown, to compare for flashes on Windows (tests/flash-probe.js).
+const EXPERIMENT = process.env.SCREEN_TOOLS_SHOW || 'ready';
 const RENDER_TIMEOUT_MS = 5000;
 // How often the watchdog puts takeovers back on top. Cheap (no repaint, never takes focus).
 const GUARD_EVERY_MS = 150;
@@ -161,6 +163,12 @@ class Overlays {
     const pressedAt = Date.now();
     return this.enqueue(display.id, async () => {
       let entry = this.entries.get(display.id);
+      if (EXPERIMENT === 'fresh' && entry && !entry.shown) {
+        // EXPERIMENT: a brand-new window every time, as before 2026.1206.1.
+        this.entries.delete(display.id);
+        entry.win.destroy();
+        entry = null;
+      }
       if (!entry || entry.win.isDestroyed()) {
         entry = this.createWindow(display);
         this.entries.set(display.id, entry);
@@ -194,6 +202,13 @@ class Overlays {
       if (reply.timedOut) console.warn(`Takeover on display ${display.id} was slow to draw.`);
 
       entry.state = state;
+      if (firstShow && EXPERIMENT === 'opacity') {
+        // EXPERIMENT: show it invisible, let it paint on screen, then make it opaque in one step.
+        entry.win.setOpacity(0);
+        entry.win.showInactive();
+        await this.render(entry.win, { mode: 'noop' });
+        entry.win.setOpacity(1);
+      }
       if (firstShow) {
         entry.win.showInactive();
         entry.win.setBounds(display.bounds); // re-apply: Windows can shift bounds across mixed-DPI monitors

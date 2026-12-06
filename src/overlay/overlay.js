@@ -84,6 +84,10 @@ window.overlay.onRender(async (payload) => {
   const oldUrls = currentUrls;
   currentUrls = [];
 
+  if (payload.mode === 'noop') {
+    reply(payload.requestId, {});
+    return;
+  }
   if (payload.mode === 'freeze') {
     stage.appendChild(canvasLayer(pictureCanvas(payload.picture)));
     settle(oldLayers, oldUrls);
