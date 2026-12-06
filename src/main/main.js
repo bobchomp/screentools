@@ -17,9 +17,6 @@ const {
   shell,
 } = require('electron');
 
-// TEMPORARY experiment (tests/flash-probe.js): stop Chromium treating covered/hidden windows as occluded.
-if (process.env.SCREEN_TOOLS_SHOW === 'no-occlusion') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
-
 const { Store } = require('./store');
 const { Library } = require('./library');
 const { Overlays } = require('./overlays');

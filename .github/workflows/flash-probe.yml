@@ -20,4 +20,4 @@ jobs:
       - name: Build (unpacked)
         run: npx electron-builder --win --x64 --dir --publish never
       - name: Probe
-        run: node tests/flash-probe.js --exe "dist/win-unpacked/Screen Tools.exe" --modes ready,fresh,opacity,no-occlusion --runs 4
+        run: node tests/flash-probe.js --exe "dist/win-unpacked/Screen Tools.exe" --modes invisible-first,invisible-first-wait,invisible-after --runs 5

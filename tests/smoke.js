@@ -210,7 +210,7 @@ async function main() {
     // Blank
     await win.click('#btn-blank');
     await confirmIfAsked();
-    let o = await until(async () => (await overlays()).find((x) => x.visible));
+    let o = await until(async () => (await overlays()).find((x) => x.visible && x.opacity === 1));
     check('Blank covers the whole screen, on top', covers(o), JSON.stringify(o));
     check('Blank is solid (not see-through)', o && o.opacity === 1);
     await shot(win, '04-blank');
@@ -228,7 +228,7 @@ async function main() {
     await win.click('.thumb:nth-child(1)');
     await win.click('#btn-image');
     await confirmIfAsked();
-    o = await until(async () => (await overlays()).find((x) => x.visible));
+    o = await until(async () => (await overlays()).find((x) => x.visible && x.opacity === 1));
     check('Image covers the whole screen', covers(o), JSON.stringify(o));
     const overlayPage = await shownOverlayPage();
     const imageShown = overlayPage &&
@@ -255,7 +255,7 @@ async function main() {
     await sleep(800);
     await win.click('#btn-freeze');
     await confirmIfAsked();
-    o = await until(async () => (await overlays()).find((x) => x.visible), 8000);
+    o = await until(async () => (await overlays()).find((x) => x.visible && x.opacity === 1), 8000);
     check('Freeze covers the whole screen', covers(o), JSON.stringify(o));
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'test-red')?.destroy());
     const freezePage = await shownOverlayPage();

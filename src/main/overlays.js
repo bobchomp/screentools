@@ -14,7 +14,7 @@ const { BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
 
 const FADE_MS = 250;
 // TEMPORARY: how a takeover is first shown, to compare for flashes on Windows (tests/flash-probe.js).
-const EXPERIMENT = process.env.SCREEN_TOOLS_SHOW || 'ready';
+const EXPERIMENT = process.env.SCREEN_TOOLS_SHOW || 'invisible-first-wait';
 const RENDER_TIMEOUT_MS = 5000;
 // How often the watchdog puts takeovers back on top. Cheap (no repaint, never takes focus).
 const GUARD_EVERY_MS = 150;
@@ -163,12 +163,6 @@ class Overlays {
     const pressedAt = Date.now();
     return this.enqueue(display.id, async () => {
       let entry = this.entries.get(display.id);
-      if (EXPERIMENT === 'fresh' && entry && !entry.shown) {
-        // EXPERIMENT: a brand-new window every time, as before 2026.1206.1.
-        this.entries.delete(display.id);
-        entry.win.destroy();
-        entry = null;
-      }
       if (!entry || entry.win.isDestroyed()) {
         entry = this.createWindow(display);
         this.entries.set(display.id, entry);
@@ -178,9 +172,16 @@ class Overlays {
       const firstShow = !entry.shown;
       const freeze = payload.mode === 'freeze';
       const fadeFromLive = firstShow && fade && !freeze;
+      const before = EXPERIMENT === 'invisible-after' ? false : true;
+
+      // Windows paints a window black for a frame or two when it is first shown, before its
+      // content arrives (measured on Windows: 16-33ms, every time). So the takeover is put on
+      // screen fully transparent, draws its content there, and only then becomes opaque, in one
+      // step. Being transparent, it isn't in the picture Freeze takes either.
+      if (firstShow && before) this.showTransparent(entry, display);
 
       // Freeze (and fading in from the live screen) need a picture of the screen, taken as the
-      // very last step before the window is shown.
+      // very last step before the takeover becomes visible.
       let shot = null;
       let shotAt = 0;
       if (freeze || fadeFromLive) {
@@ -188,6 +189,7 @@ class Overlays {
           shot = await captureDisplay(display);
           shotAt = Date.now();
         } catch (err) {
+          if (firstShow && before) entry.win.hide();
           if (freeze) throw err;
           console.warn('No picture of the live screen to fade from:', err.message);
         }
@@ -202,17 +204,10 @@ class Overlays {
       if (reply.timedOut) console.warn(`Takeover on display ${display.id} was slow to draw.`);
 
       entry.state = state;
-      if (firstShow && EXPERIMENT === 'opacity') {
-        // EXPERIMENT: show it invisible, let it paint on screen, then make it opaque in one step.
-        entry.win.setOpacity(0);
-        entry.win.showInactive();
-        await this.render(entry.win, { mode: 'noop' });
-        entry.win.setOpacity(1);
-      }
       if (firstShow) {
-        entry.win.showInactive();
-        entry.win.setBounds(display.bounds); // re-apply: Windows can shift bounds across mixed-DPI monitors
-        entry.win.setAlwaysOnTop(true, 'screen-saver');
+        if (!before) this.showTransparent(entry, display);
+        if (EXPERIMENT !== 'invisible-first') await this.render(entry.win, { mode: 'noop' }); // one more frame on screen
+        entry.win.setOpacity(1);
         entry.shown = true;
         entry.display = display;
         if (reply.reveal) entry.win.webContents.send('overlay:reveal');
@@ -229,6 +224,13 @@ class Overlays {
       }
       this.onChange();
     });
+  }
+
+  showTransparent(entry, display) {
+    entry.win.setOpacity(0);
+    entry.win.showInactive();
+    entry.win.setBounds(display.bounds); // re-apply: Windows can shift bounds across mixed-DPI monitors
+    entry.win.setAlwaysOnTop(true, 'screen-saver');
   }
 
   // Keep one takeover visible, on top and covering its screen, whatever else happens.
