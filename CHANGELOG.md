@@ -5,6 +5,8 @@ Add a line under "Unreleased" for every change people will notice. When the Rele
 workflow runs, it renames "Unreleased" to the new version number.
 
 ## Unreleased
+
+## 2026.1206.2
 - No more flash when freezing a screen (or blanking it, or showing an image). Windows was briefly showing the screen black before the takeover appeared.
 
 ## 2026.1206.1
